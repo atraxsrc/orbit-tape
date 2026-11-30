@@ -370,8 +370,14 @@ impl KlineChart {
                             .apply_command(ChartCommand::Study(StudyCommand::ToggleAllVisibility));
                     }
                     KlineWidgetEvent::StudiesExpansionToggled => {
+                        let collapsed = !self.options.studies_legend_collapsed;
                         let _ =
-                            self.apply_command(ChartCommand::Study(StudyCommand::ToggleExpansion));
+                            self.apply_command(ChartCommand::SetStudiesLegendCollapsed(collapsed));
+                    }
+                    KlineWidgetEvent::IndicatorsLegendToggled => {
+                        let collapsed = !self.options.indicators_legend_collapsed;
+                        let _ = self
+                            .apply_command(ChartCommand::SetIndicatorsLegendCollapsed(collapsed));
                     }
                     KlineWidgetEvent::StudiesRemove => {
                         let _ = self.apply_command(ChartCommand::Study(StudyCommand::RemoveAll));
@@ -612,8 +618,10 @@ impl KlineChart {
                         &self.data,
                         trade_data_enabled,
                         self.render_invalidation.revision(),
+                        !self.options.studies_legend_collapsed,
                     )
-                    .with_legend_visibility(self.options.legend_visibility);
+                    .with_legend_visibility(self.options.legend_visibility)
+                    .with_indicators_legend_collapsed(self.options.indicators_legend_collapsed);
 
                 let chart: iced::Element<'_, Message> = chart
                     .with_coordinate_state(self.viewport.horizontal_world, pixel_ratio)
@@ -1659,6 +1667,16 @@ impl KlineChart {
             ChartCommand::SetLegendVisibility(visibility) => self
                 .apply_legend_visibility(visibility)
                 .then_some(UpdatePolicy::Redraw),
+            ChartCommand::SetIndicatorsLegendCollapsed(collapsed) => {
+                let changed = self.options.indicators_legend_collapsed != collapsed;
+                self.options.indicators_legend_collapsed = collapsed;
+                changed.then_some(UpdatePolicy::Redraw)
+            }
+            ChartCommand::SetStudiesLegendCollapsed(collapsed) => {
+                let changed = self.options.studies_legend_collapsed != collapsed;
+                self.options.studies_legend_collapsed = collapsed;
+                changed.then_some(UpdatePolicy::Redraw)
+            }
             ChartCommand::SetCandlestickConfig { config } => {
                 let changed = self.options.candlestick != config;
                 self.options.candlestick = config;
@@ -2241,6 +2259,8 @@ pub enum ChartCommand {
     SetBasis(Basis),
     SetTradeDataEnabled(bool),
     SetLegendVisibility(LegendVisibility),
+    SetIndicatorsLegendCollapsed(bool),
+    SetStudiesLegendCollapsed(bool),
 
     SetCandlestickConfig {
         config: CandlestickConfig,

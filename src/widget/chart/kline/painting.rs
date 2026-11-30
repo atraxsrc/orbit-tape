@@ -1,4 +1,5 @@
 pub(super) mod marks;
+pub(super) use marks::info_panel_layouts;
 pub(super) mod plot;
 use super::layout::PanelLayoutTree;
 use super::{KlineSeries, MIN_FULL_CACHE_REFRESH_INTERVAL};

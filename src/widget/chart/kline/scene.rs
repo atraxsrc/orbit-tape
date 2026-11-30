@@ -142,6 +142,7 @@ pub(super) enum LegendTarget {
         row: usize,
         icon: Option<LegendRowAction>,
     },
+    IndicatorToggle,
 }
 
 impl From<TickerLegendHit> for LegendTarget {
@@ -182,6 +183,7 @@ impl From<StudyLegendHit> for LegendTarget {
 impl From<IndicatorLegendHit> for LegendTarget {
     fn from(hit: IndicatorLegendHit) -> Self {
         match hit {
+            IndicatorLegendHit::Toggle => Self::IndicatorToggle,
             IndicatorLegendHit::Row(row) => Self::Indicator { row, icon: None },
             IndicatorLegendHit::Icon(row, icon) => Self::Indicator {
                 row,
@@ -200,6 +202,7 @@ impl LegendTarget {
                 | Self::StudyCategory { icon: Some(_), .. }
                 | Self::Study { icon: Some(_), .. }
                 | Self::Indicator { icon: Some(_), .. }
+                | Self::IndicatorToggle
         )
     }
 }
@@ -284,6 +287,10 @@ impl CursorTarget {
             self,
             Self::Legend(LegendTarget::Indicator { row, .. }) if row == index
         )
+    }
+
+    pub(super) fn indicator_toggle_is_hovered(self) -> bool {
+        matches!(self, Self::Legend(LegendTarget::IndicatorToggle))
     }
 
     pub(super) fn indicator_row(self) -> Option<usize> {
@@ -1041,6 +1048,9 @@ impl ChromeScene {
                                 KlineWidgetEvent::IndicatorRemove(row.value_id)
                             }
                         }),
+                    LegendTarget::IndicatorToggle => {
+                        Some(KlineWidgetEvent::IndicatorsLegendToggled)
+                    }
                     _ => None,
                 };
                 return event.map_or(ChromeClick::Blocked, ChromeClick::Event);
