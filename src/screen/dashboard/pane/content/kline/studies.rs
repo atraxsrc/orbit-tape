@@ -19,7 +19,6 @@ pub enum StudyCommand {
     Toggle(KlineStudy),
     ToggleVisibility(KlineStudyId),
     ToggleAllVisibility,
-    ToggleExpansion,
     Remove(KlineStudyId),
     RemoveAll,
 }
@@ -46,22 +45,11 @@ pub(super) enum StudyAvailability {
     SourceConflict(StudyDataSource),
 }
 
+#[derive(Default)]
 pub(super) struct StudyState {
     profiles: ProfileState,
     active: Vec<KlineStudyId>,
     configs: Vec<KlineStudy>,
-    legend_expanded: bool,
-}
-
-impl Default for StudyState {
-    fn default() -> Self {
-        Self {
-            profiles: ProfileState::default(),
-            active: Vec::new(),
-            configs: Vec::new(),
-            legend_expanded: true,
-        }
-    }
 }
 
 impl StudyState {
@@ -289,6 +277,7 @@ impl StudyState {
         data: &KlineData,
         trade_data_enabled: bool,
         chart_revision: u64,
+        legend_expanded: bool,
     ) -> KlineWidget<'a> {
         let plan = self.profile_plan(basis, data);
         let active_studies = self.active();
@@ -351,7 +340,7 @@ impl StudyState {
         };
 
         let study_legend = StudiesLegend {
-            expanded: self.legend_expanded(),
+            expanded: legend_expanded,
             rows: active_studies
                 .map(|study| StudyLegendRow {
                     id: study.id(),
@@ -468,10 +457,6 @@ impl StudyState {
         }
     }
 
-    fn legend_expanded(&self) -> bool {
-        self.legend_expanded
-    }
-
     pub(super) fn study(&self, id: KlineStudyId) -> Option<KlineStudy> {
         self.active().find(|study| study.id() == id)
     }
@@ -570,10 +555,6 @@ impl StudyState {
                     }
                 }
                 self.apply_set(studies, basis)
-            }
-            StudyCommand::ToggleExpansion => {
-                self.legend_expanded = !self.legend_expanded;
-                StudyChange::Visual
             }
             StudyCommand::Remove(id) => {
                 let original_len = self.active.len();

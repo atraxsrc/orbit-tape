@@ -231,6 +231,7 @@ pub enum KlineWidgetEvent {
     StudyRemove(KlineStudyId),
     StudiesVisibilityToggled,
     StudiesExpansionToggled,
+    IndicatorsLegendToggled,
     StudiesRemove,
     TickerSettings(TickerInfo),
     FootprintSettings,
@@ -270,6 +271,7 @@ pub struct KlineWidget<'a> {
     study_objects: studies::StudyObjects<'a>,
     study_legend: Option<chrome::StudiesLegend>,
     legend_visibility: LegendVisibility,
+    indicators_legend_collapsed: bool,
     candlestick: CandlestickConfig,
     footprint: FootprintConfig,
     trade_data_enabled: bool,
@@ -314,6 +316,7 @@ impl<'a> KlineWidget<'a> {
             study_objects: studies::StudyObjects::default(),
             study_legend: None,
             legend_visibility: LegendVisibility::default(),
+            indicators_legend_collapsed: false,
             candlestick: CandlestickConfig::default(),
             footprint: FootprintConfig::default(),
             trade_data_enabled: false,
@@ -345,6 +348,11 @@ impl<'a> KlineWidget<'a> {
 
     pub fn with_legend_visibility(mut self, visibility: LegendVisibility) -> Self {
         self.legend_visibility = visibility;
+        self
+    }
+
+    pub fn with_indicators_legend_collapsed(mut self, collapsed: bool) -> Self {
+        self.indicators_legend_collapsed = collapsed;
         self
     }
 
@@ -451,6 +459,7 @@ impl<'a> KlineWidget<'a> {
             footprint: &self.footprint,
             study_legend: self.study_legend.as_ref(),
             legend_visibility: self.legend_visibility,
+            indicators_collapsed: self.indicators_legend_collapsed,
         }
     }
 
@@ -1178,6 +1187,7 @@ impl<'a> KlineWidget<'a> {
                     scene.chrome.study_legend.as_ref(),
                     show_legend_values,
                 ),
+                true,
             );
             indicator_hit = scene
                 .chrome
@@ -1622,6 +1632,7 @@ impl<'a> KlineWidget<'a> {
                     scene.chrome.study_legend.as_ref(),
                     show_legend_values,
                 ),
+                hovering_plot,
             );
         }
 

@@ -1290,6 +1290,10 @@ pub struct ChartOptions {
     pub legend_visibility: LegendVisibility,
     pub candlestick: CandlestickConfig,
     pub footprint: FootprintConfig,
+    /// Main-pane indicator legend rows folded away behind one button.
+    pub indicators_legend_collapsed: bool,
+    /// Study rows folded under the "Studies" legend row.
+    pub studies_legend_collapsed: bool,
 }
 
 impl ChartOptions {
@@ -1621,5 +1625,29 @@ mod style_override_tests {
         assert!(overrides.clear(), "turning labels back on is a change");
         assert!(overrides.price_labels);
         assert!(!overrides.clear(), "already at defaults");
+    }
+}
+
+#[cfg(test)]
+mod chart_options_tests {
+    use super::{ChartOptions, LegendVisibility};
+
+    #[test]
+    fn legends_start_expanded_for_saved_charts() {
+        // Charts saved before the legend toggles existed have no such fields.
+        let saved: ChartOptions = serde_json::from_str(r#"{"legend_visibility":"ShowOnHover"}"#)
+            .expect("old options load");
+        assert_eq!(saved.legend_visibility, LegendVisibility::ShowOnHover);
+        assert!(!saved.indicators_legend_collapsed);
+        assert!(!saved.studies_legend_collapsed);
+
+        let folded = ChartOptions {
+            indicators_legend_collapsed: true,
+            studies_legend_collapsed: true,
+            ..ChartOptions::default()
+        };
+        let json = serde_json::to_string(&folded).expect("options save");
+        let loaded: ChartOptions = serde_json::from_str(&json).expect("options load");
+        assert_eq!(loaded, folded);
     }
 }

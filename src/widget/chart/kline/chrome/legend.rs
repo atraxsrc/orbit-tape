@@ -34,6 +34,8 @@ pub struct LegendView<'a> {
     pub footprint: &'a FootprintConfig,
     pub study_legend: Option<&'a StudiesLegend>,
     pub legend_visibility: LegendVisibility,
+    /// Main-pane indicator rows folded away behind the legend toggle.
+    pub indicators_collapsed: bool,
 }
 
 struct PreparedIndicatorReadouts {
@@ -382,6 +384,7 @@ impl<'a> LegendView<'a> {
         &self,
         scene: &Scene,
         bar_index: Option<usize>,
+        info_boxes: &[Rectangle],
         palette: &Extended,
         generated_accents: &[iced::Color; ACCENT_COUNT],
     ) -> Vec<PreparedIndicatorReadouts> {
@@ -425,6 +428,7 @@ impl<'a> LegendView<'a> {
                     prepared.push(self.prepare_overlay_readouts(
                         scene,
                         row,
+                        info_boxes,
                         values_visible && !scene.interaction.target.indicator_row_is_hovered(index),
                         bar_index,
                         palette,
@@ -436,10 +440,34 @@ impl<'a> LegendView<'a> {
         prepared
     }
 
+    /// Root-space boxes of the info panels drawn on the main pane, so legend
+    /// text can stop before running under them.
+    fn info_panel_boxes(&self, scene: &Scene) -> Vec<Rectangle> {
+        let value_ids = self
+            .indicators
+            .primary_overlay_entries()
+            .into_iter()
+            .filter_map(|(value_id, visible)| visible.then_some(value_id))
+            .collect::<Vec<_>>();
+        if value_ids.is_empty() {
+            return Vec::new();
+        }
+        let origin = scene.layout.regions.plot.position();
+        painting::info_panel_layouts(&self.indicators, *scene.primary_plot(), &value_ids)
+            .into_iter()
+            .map(|panel| Rectangle {
+                x: origin.x + panel.rect.x,
+                y: origin.y + panel.rect.y,
+                ..panel.rect
+            })
+            .collect()
+    }
+
     fn prepare_overlay_readouts(
         &self,
         scene: &Scene,
         row: &IndicatorLegendRowHit,
+        info_boxes: &[Rectangle],
         show_values: bool,
         bar_index: Option<usize>,
         palette: &Extended,
@@ -461,6 +489,12 @@ impl<'a> LegendView<'a> {
         }
         let mut x = title_end_x + PANEL_TITLE_TO_CONTROLS_GAP;
         let y = scene.layout.regions.plot.y + row.y_center;
+        let max_x = readout_limit_x(
+            self.panel_readout_max_x(scene, panel_index),
+            info_boxes,
+            y,
+            title_end_x,
+        );
         let row_alpha = if row.visible {
             1.0
         } else {
@@ -474,11 +508,21 @@ impl<'a> LegendView<'a> {
                 .indicators
                 .overlay_channel_color(Some(row.value_id), &channel, palette, generated_accents)
                 .scale_alpha(row_alpha);
+            let value_text = bar_index.and_then(|bar_index| {
+                self.primary_overlay_value_text(scene, row.value_id, channel.source, bar_index)
+            });
+            // A readout that would run past the plot edge or under an info
+            // panel is dropped whole, with everything after it.
+            let label_w = channel.label.chars().count() as f32 * CHAR_W;
+            let value_w = value_text
+                .as_ref()
+                .map_or(0.0, |text| text.chars().count() as f32 * CHAR_W);
+            if x + label_w + LEGEND_LABEL_VALUE_GAP + value_w > max_x {
+                break;
+            }
             prepared.end_x = prepared.push_text(channel.label.to_owned(), Point::new(x, y), color);
             x = prepared.end_x + LEGEND_LABEL_VALUE_GAP;
-            let Some(value_text) = bar_index.and_then(|bar_index| {
-                self.primary_overlay_value_text(scene, row.value_id, channel.source, bar_index)
-            }) else {
+            let Some(value_text) = value_text else {
                 continue;
             };
             prepared.end_x = prepared.push_text(value_text, Point::new(x, y), color);
@@ -660,6 +704,7 @@ impl<'a> LegendView<'a> {
         layout: &PanelLayoutTree,
         primary_panel: usize,
         preceding_rows: usize,
+        show_toggle: bool,
     ) -> Option<IndicatorLegendLayout> {
         let primary_overlay_entries = self.indicators.primary_overlay_entries();
         let has_primary_overlays = !primary_overlay_entries.is_empty();
@@ -709,9 +754,16 @@ impl<'a> LegendView<'a> {
             }
         }
 
+        let mut toggle = None;
         if has_primary_overlays {
             let panel = layout.panel(primary_panel)?;
-            for (overlay_index, (value_id, visible)) in primary_overlay_entries.iter().enumerate() {
+            let collapsed = self.indicators_collapsed;
+            let shown_entries = if collapsed {
+                &[][..]
+            } else {
+                primary_overlay_entries.as_slice()
+            };
+            for (overlay_index, (value_id, visible)) in shown_entries.iter().enumerate() {
                 let row_top = panel.plot.y
                     + PANEL_TITLE_TOP_PAD
                     + TICKER_LEGEND_PADDING
@@ -734,9 +786,18 @@ impl<'a> LegendView<'a> {
                     primary_overlay: true,
                 });
             }
+
+            if show_toggle {
+                toggle = Some(IndicatorLegendToggle::new(
+                    panel.plot,
+                    preceding_rows + shown_entries.len(),
+                    collapsed,
+                    primary_overlay_entries.len(),
+                ));
+            }
         }
 
-        Some(IndicatorLegendLayout { rows })
+        Some(IndicatorLegendLayout { rows, toggle })
     }
 
     fn fill_panel_header_values(
@@ -748,6 +809,7 @@ impl<'a> LegendView<'a> {
         show_primary_panel_values: bool,
         bar_index: Option<usize>,
         readouts: &mut [PreparedIndicatorReadouts],
+        info_boxes: &[Rectangle],
     ) {
         let persistent_values_visible = self.legend_visibility.legend_values_always_visible();
         if !scene.interaction.readouts_visible() && !persistent_values_visible {
@@ -802,7 +864,11 @@ impl<'a> LegendView<'a> {
                 + PANEL_TITLE_TOP_PAD
                 + TICKER_LEGEND_ROW_H * 0.5;
 
-            let max_x = self.panel_readout_max_x(scene, panel_index);
+            let mut max_x = self.panel_readout_max_x(scene, panel_index);
+
+            if panel_index == scene.primary.panel_index {
+                max_x = readout_limit_x(max_x, info_boxes, y, x);
+            }
 
             if x >= max_x {
                 continue;
@@ -849,11 +915,11 @@ impl<'a> LegendView<'a> {
                     ];
 
                     for (text, color, is_value) in segments {
-                        if x >= max_x {
+                        let text_width = text.chars().count() as f32 * CHAR_W;
+                        if x + text_width > max_x {
                             break;
                         }
 
-                        let text_width = text.chars().count() as f32 * CHAR_W;
                         frame.fill_text(canvas::Text {
                             content: text,
                             position: Point::new(x, y),
@@ -1542,6 +1608,94 @@ impl<'a> LegendView<'a> {
                 );
             }
         }
+
+        if let Some(toggle) = legend.toggle {
+            Self::fill_indicator_legend_toggle(
+                frame,
+                toggle,
+                to_root(toggle.rect),
+                scene.interaction.target.indicator_toggle_is_hovered(),
+                palette,
+            );
+        }
+    }
+
+    fn fill_indicator_legend_toggle(
+        frame: &mut PreparedChrome,
+        toggle: IndicatorLegendToggle,
+        rect: Rectangle,
+        hovered: bool,
+        palette: &Extended,
+    ) {
+        frame.fill_rectangle(
+            rect.position(),
+            rect.size(),
+            legend_background_color(palette),
+        );
+        if hovered {
+            frame.fill_rectangle(
+                rect.position(),
+                rect.size(),
+                palette.background.strong.color.scale_alpha(0.22),
+            );
+        }
+        let text_color = if hovered {
+            palette.background.strongest.text
+        } else {
+            palette.background.base.text.scale_alpha(0.85)
+        };
+        let center_y = rect.y + rect.height * 0.5;
+        let icon = if toggle.collapsed {
+            style::Icon::ChevronDown
+        } else {
+            style::Icon::ChevronUp
+        };
+        frame.fill_text(canvas::Text {
+            content: char::from(icon).to_string(),
+            position: Point::new(rect.x + TICKER_LEGEND_ICON_BOX * 0.5, center_y),
+            color: text_color,
+            size: TEXT_SIZE.into(),
+            align_x: iced::Alignment::Center.into(),
+            align_y: iced::Alignment::Center.into(),
+            font: style::ICONS_FONT,
+            ..Default::default()
+        });
+        if toggle.collapsed {
+            frame.fill_text(canvas::Text {
+                content: IndicatorLegendToggle::count_label(toggle.count),
+                position: Point::new(rect.x + TICKER_LEGEND_ICON_BOX, center_y),
+                color: text_color,
+                size: TEXT_SIZE.into(),
+                align_x: iced::Alignment::Start.into(),
+                align_y: iced::Alignment::Center.into(),
+                font: style::AZERET_MONO,
+                ..Default::default()
+            });
+        }
+        if hovered {
+            let hint = toggle.hint();
+            let hint_rect = Rectangle {
+                x: rect.x + rect.width + TICKER_LEGEND_ICON_GAP,
+                y: rect.y,
+                width: hint.chars().count() as f32 * CHAR_W + TOOLTIP_ROW_LEFT_PAD * 2.0,
+                height: rect.height,
+            };
+            frame.fill_rectangle(
+                hint_rect.position(),
+                hint_rect.size(),
+                palette.background.strong.color,
+            );
+            frame.fill_text(canvas::Text {
+                content: hint.to_owned(),
+                position: Point::new(hint_rect.x + TOOLTIP_ROW_LEFT_PAD, center_y),
+                color: palette.background.strong.text,
+                size: TEXT_SIZE.into(),
+                align_x: iced::Alignment::Start.into(),
+                align_y: iced::Alignment::Center.into(),
+                font: style::AZERET_MONO,
+                ..Default::default()
+            });
+        }
     }
 
     pub fn fill_legends(
@@ -1552,8 +1706,14 @@ impl<'a> LegendView<'a> {
         generated_accents: &[iced::Color; ACCENT_COUNT],
     ) {
         let bar_index = self.readout_bar_index(scene);
-        let mut readouts =
-            self.prepare_indicator_readouts(scene, bar_index, palette, generated_accents);
+        let info_boxes = self.info_panel_boxes(scene);
+        let mut readouts = self.prepare_indicator_readouts(
+            scene,
+            bar_index,
+            &info_boxes,
+            palette,
+            generated_accents,
+        );
         self.fill_primary_ticker_legend(inputs, scene, palette, generated_accents);
         self.fill_footprint_legend(inputs, scene, palette);
         self.fill_study_legend(inputs, scene, palette);
@@ -1566,8 +1726,22 @@ impl<'a> LegendView<'a> {
             scene.chrome.ticker_legend.is_none(),
             bar_index,
             &mut readouts,
+            &info_boxes,
         );
     }
+}
+
+/// Right edge legend text on a row centered at `y_center` may reach: `max_x`,
+/// or the left edge of an info panel that row would run under.
+fn readout_limit_x(max_x: f32, info_boxes: &[Rectangle], y_center: f32, from_x: f32) -> f32 {
+    let top = y_center - TICKER_LEGEND_ROW_H * 0.5;
+    let bottom = y_center + TICKER_LEGEND_ROW_H * 0.5;
+    info_boxes
+        .iter()
+        .filter(|panel| panel.y < bottom && panel.y + panel.height > top)
+        .filter(|panel| panel.x + panel.width > from_x)
+        .map(|panel| panel.x - LEGEND_READOUT_GAP)
+        .fold(max_x, f32::min)
 }
 
 pub fn indicator_marker_x(row_x: f32) -> f32 {
@@ -2091,6 +2265,55 @@ pub struct IndicatorLegendRowHit {
 #[derive(Debug, Clone)]
 pub struct IndicatorLegendLayout {
     pub rows: Vec<IndicatorLegendRowHit>,
+    /// Hide/show button under the main-pane indicator rows; only while the
+    /// pointer is over the chart.
+    pub toggle: Option<IndicatorLegendToggle>,
+}
+
+/// The button that folds the main-pane indicator legend rows away (the
+/// indicators stay drawn) and brings them back.
+#[derive(Debug, Clone, Copy)]
+pub struct IndicatorLegendToggle {
+    rect: Rectangle,
+    collapsed: bool,
+    count: usize,
+}
+
+impl IndicatorLegendToggle {
+    fn new(panel: Rectangle, row: usize, collapsed: bool, count: usize) -> Self {
+        let row_top = panel.y
+            + PANEL_TITLE_TOP_PAD
+            + TICKER_LEGEND_PADDING
+            + row as f32 * TICKER_LEGEND_ROW_H;
+        let y_center = row_top + TICKER_LEGEND_ROW_H * 0.5;
+        let width = if collapsed {
+            TICKER_LEGEND_ICON_BOX + Self::count_label(count).chars().count() as f32 * CHAR_W
+        } else {
+            TICKER_LEGEND_ICON_BOX
+        };
+        Self {
+            rect: Rectangle {
+                x: panel.x + TOOLTIP_ROW_LEFT_PAD,
+                y: y_center - TICKER_LEGEND_ICON_BOX * 0.5,
+                width,
+                height: TICKER_LEGEND_ICON_BOX,
+            },
+            collapsed,
+            count,
+        }
+    }
+
+    fn count_label(count: usize) -> String {
+        format!("{count} ")
+    }
+
+    fn hint(self) -> &'static str {
+        if self.collapsed {
+            "Show indicators legend"
+        } else {
+            "Hide indicators legend"
+        }
+    }
 }
 
 impl IndicatorLegendLayout {
@@ -2100,6 +2323,12 @@ impl IndicatorLegendLayout {
         root_local: Point,
     ) -> Option<IndicatorLegendHit> {
         let plot_local = layout.plot_local_point(root_local)?;
+        if self
+            .toggle
+            .is_some_and(|toggle| toggle.rect.contains(plot_local))
+        {
+            return Some(IndicatorLegendHit::Toggle);
+        }
         for (index, row) in self.rows.iter().enumerate() {
             if let Some(hit) = row.controls.hit(plot_local) {
                 return Some(match hit {
@@ -2115,6 +2344,7 @@ impl IndicatorLegendLayout {
 
 #[derive(Debug, Clone, Copy)]
 pub enum IndicatorLegendHit {
+    Toggle,
     Row(usize),
     Icon(usize, LegendRowAction),
 }
@@ -2126,4 +2356,33 @@ pub struct IndicatorHeaderValue<'a> {
     pub value: f64,
     pub color_role: ThemeColorRole,
     pub color_slot: &'a str,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::readout_limit_x;
+    use iced::Rectangle;
+
+    fn info_box(x: f32, y: f32) -> Rectangle {
+        Rectangle {
+            x,
+            y,
+            width: 120.0,
+            height: 60.0,
+        }
+    }
+
+    #[test]
+    fn readouts_stop_before_an_info_panel_on_their_row() {
+        let panels = [info_box(600.0, 10.0)];
+        // Row inside the panel's height: stops before the panel.
+        assert!(readout_limit_x(800.0, &panels, 30.0, 100.0) < 600.0);
+        // Row below the panel: only the plot edge limits it.
+        assert_eq!(readout_limit_x(800.0, &panels, 200.0, 100.0), 800.0);
+        // Text starting right of the panel is not limited by it.
+        assert_eq!(readout_limit_x(800.0, &panels, 30.0, 750.0), 800.0);
+        // The nearest panel wins when two sit on the row.
+        let both = [info_box(600.0, 10.0), info_box(400.0, 20.0)];
+        assert!(readout_limit_x(800.0, &both, 30.0, 100.0) < 400.0);
+    }
 }
