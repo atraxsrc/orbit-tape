@@ -1,3 +1,14 @@
+orbit-tape (0.13.4-1) unstable; urgency=medium
+
+  * "Hide indicators legend": a button under the chart's indicator legend
+    rows (shown while the pointer is over the chart) folds them away;
+    the indicators stay drawn. Saved per chart, like the Studies fold,
+    which is now saved too.
+  * Indicator values in the legend stop before an info panel on the same
+    line instead of running under it.
+
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Mon, 30 Nov 2026 16:45:00 +0100
+
 orbit-tape (0.13.3-1) unstable; urgency=medium
 
   * Watchlist panel (star button in the sidebar): the favorites in

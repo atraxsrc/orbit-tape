@@ -57,6 +57,12 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.13.4" date="2026-11-30">
+      <description>
+        <p>A button that hides the chart's indicator legend, saved per
+        chart, and legend values that stop before indicator info panels.</p>
+      </description>
+    </release>
     <release version="0.13.3" date="2026-11-27">
       <description>
         <p>A watchlist panel with sections, change since 00:00 UTC, sorting
