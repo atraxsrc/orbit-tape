@@ -1,3 +1,15 @@
+orbit-tape (0.13.6-1) unstable; urgency=medium
+
+  * "Every time" price alerts fire on each cross of the level, at most once
+    per bar, and stay on until deleted, like TradingView. They no longer
+    fire again every bar while price stays past the level. The frequency
+    picker reads "Once only" / "Every time".
+  * Claude (MCP) creates every-time price alerts by default and never makes
+    one on the same pair and side within 0.5% of a saved alert, active,
+    paused or fired. The daily report follows the same rules.
+
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Sun, 06 Dec 2026 16:05:00 +0100
+
 orbit-tape (0.13.5-1) unstable; urgency=medium
 
   * Watchlist pane: pick "Watchlist" as a pane view to place the watchlist

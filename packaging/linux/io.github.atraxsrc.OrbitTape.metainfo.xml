@@ -57,6 +57,12 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.13.6" date="2026-12-06">
+      <description>
+        <p>"Every time" price alerts that fire on each cross and stay on,
+        and no duplicate alerts from Claude or the daily report.</p>
+      </description>
+    </release>
     <release version="0.13.5" date="2026-12-06">
       <description>
         <p>The watchlist as a movable pane with a search that adds tickers
