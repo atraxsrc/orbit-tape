@@ -473,8 +473,9 @@ pub struct DrawingEntity {
 }
 
 /// A price alert attached to a horizontal line: the chart's view of a saved
-/// alert (`config::alert_store`). It fires once when the live price crosses
-/// the line, then stays on the chart disarmed until re-armed.
+/// alert (`config::alert_store`). New lines fire every time the live price
+/// crosses them; a "Once only" alert stays on the chart disarmed after it
+/// fires, until re-armed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PriceAlert {
     pub armed: bool,
