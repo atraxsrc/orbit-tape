@@ -1,8 +1,10 @@
-//! The watchlist panel: the favorited tickers in sections, with last price
-//! and the change since 00:00 UTC, like a TradingView watchlist. Clicking a
-//! row loads the ticker into the panes of the watchlist's link group (the
-//! number on each pane, 1 by default). Edit mode moves rows and
-//! sections, renames, adds and removes sections, and unstars tickers.
+//! The watchlist: the favorited tickers in sections, with last price and the
+//! change since 00:00 UTC, like a TradingView watchlist. It is drawn in the
+//! sidebar panel and in any number of watchlist panes, all showing the one
+//! list. Clicking a row loads the ticker into the panes of a link group (the
+//! panel's picker, or the pane's own number). Edit mode moves rows and
+//! sections, renames, adds and removes sections, and unstars tickers. The
+//! "+" search stars any known ticker straight into a chosen section.
 
 use super::tickers_table::TickersTable;
 use crate::style::{self, Icon, icon_text};
@@ -11,10 +13,10 @@ use crate::widget::{color_swatch_button, column_drag, resolve_theme_color, toolt
 use data::config::theme::{ThemeAccent, ThemeColor, ThemeColorRole, ThemeColorShade};
 use data::layout::pane::LinkGroup;
 use data::watchlist::{
-    Direction, Sort, SortColumn, SortKeys, SortOrder, Watchlist, compact_zeros, short_label,
-    sort_rows,
+    Direction, Sort, SortColumn, SortKeys, SortOrder, Watchlist, compact_zeros, search_rank,
+    short_label, sort_rows,
 };
-use exchange::{Ticker, adapter::MarketKind};
+use exchange::{Ticker, TickerInfo, adapter::MarketKind};
 use iced::{
     Alignment, Element, Length, Theme,
     alignment::Horizontal,
@@ -32,6 +34,9 @@ const SECTION_HEADER_HEIGHT: f32 = 26.0;
 /// handle that resizes the column.
 const COLUMN_GAP: f32 = 6.0;
 
+/// Most search results listed at once.
+const MAX_RESULTS: usize = 60;
+
 /// Shown on a change that is 24h rolling because the exchange gives no
 /// 00:00 UTC open (all but OKX).
 const ROLLING_HINT: &str = "24h change: this exchange gives no 00:00 UTC open";
@@ -48,6 +53,11 @@ impl Message {
                 | Self::RenameSection(..)
                 | Self::Select(_)
                 | Self::DragSection(_)
+                | Self::ToggleEdit
+                | Self::OpenSearch(_)
+                | Self::CloseSearch
+                | Self::SearchInput(_)
+                | Self::SearchSection(_)
         ) || matches!(
             self,
             Self::DragSection(column_drag::DragEvent::Dropped { .. })
@@ -77,6 +87,111 @@ pub enum Message {
     /// Drag on the header border left of number column 0 (Last), 1 (Chg)
     /// or 2 (Chg%), pixels to the right.
     ResizeColumn(usize, f32),
+    /// Opens the search, adding to this section.
+    OpenSearch(usize),
+    CloseSearch,
+    SearchInput(String),
+    /// The section that search results are added to.
+    SearchSection(usize),
+    /// A search result clicked: star it if needed and put it in the section.
+    AddTicker(Ticker, usize),
+}
+
+/// Where a watchlist is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Host {
+    /// The sidebar panel: its own width and link group picker.
+    Panel,
+    /// A dashboard pane: fills the pane, which has its own link group.
+    Pane,
+}
+
+/// What one watchlist view keeps for itself. The sidebar panel and each
+/// watchlist pane have their own, so editing or searching in one leaves the
+/// others as they are.
+#[derive(Debug, Clone, Default)]
+pub struct ViewState {
+    pub editing: bool,
+    pub search: Option<Search>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Search {
+    pub query: String,
+    /// The section results are added to.
+    pub section: usize,
+    input: iced::widget::Id,
+}
+
+/// What a view did with a message.
+pub enum Outcome {
+    /// Handled by the view alone.
+    Done,
+    /// Handled; focus this widget.
+    Focus(iced::widget::Id),
+    /// Handled; save the list now (edit mode ended, renames kept).
+    Persist,
+    /// For the shared list (`Sidebar::apply_watchlist`).
+    Shared,
+}
+
+impl ViewState {
+    pub fn update(&mut self, message: &Message) -> Outcome {
+        match message {
+            Message::ToggleEdit => {
+                self.editing = !self.editing;
+                if self.editing {
+                    Outcome::Done
+                } else {
+                    Outcome::Persist
+                }
+            }
+            Message::OpenSearch(section) => {
+                let input = iced::widget::Id::unique();
+                self.search = Some(Search {
+                    query: String::new(),
+                    section: *section,
+                    input: input.clone(),
+                });
+                Outcome::Focus(input)
+            }
+            Message::CloseSearch => {
+                self.search = None;
+                Outcome::Done
+            }
+            Message::SearchInput(query) => {
+                if let Some(search) = &mut self.search {
+                    search.query.clone_from(query);
+                }
+                Outcome::Done
+            }
+            Message::SearchSection(section) => {
+                if let Some(search) = &mut self.search {
+                    search.section = *section;
+                }
+                Outcome::Done
+            }
+            _ => Outcome::Shared,
+        }
+    }
+
+    /// Edit mode and the search close, as when the panel is hidden.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// A section in the search's "add to" picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SectionChoice {
+    index: usize,
+    name: String,
+}
+
+impl std::fmt::Display for SectionChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
 }
 
 /// The link group choices: none (the focused pane) or 1 to 9.
@@ -243,9 +358,11 @@ fn title_color(theme: &Theme, color: Option<ThemeColor>, accents: ThemeAccents) 
 pub fn view<'a>(
     list: &'a Watchlist,
     table: &'a TickersTable,
-    editing: bool,
+    state: &'a ViewState,
+    host: Host,
     accents: ThemeAccents,
 ) -> Element<'a, Message> {
+    let editing = state.editing;
     let group_picker = tooltip(
         pick_list(
             GROUP_CHOICES,
@@ -258,21 +375,56 @@ pub fn view<'a>(
         TooltipPosition::Bottom,
     );
 
-    let title = row![
-        text("Watchlist").size(style::text_size::SECTION),
-        space::horizontal(),
-        group_picker,
-        tooltip(
-            button(icon_text(Icon::Edit, 12).align_x(Horizontal::Center))
-                .on_press(Message::ToggleEdit)
-                .padding([4, 6])
-                .style(move |theme, status| style::button::transparent(theme, status, editing)),
-            Some(if editing { "Done" } else { "Edit the list" }),
-            TooltipPosition::Bottom,
-        ),
-    ]
-    .spacing(4)
-    .align_y(Alignment::Center);
+    let searching = state.search.is_some();
+    let search_button = tooltip(
+        button(
+            text("+")
+                .size(style::text_size::SECTION)
+                .align_x(Horizontal::Center),
+        )
+        .on_press(if searching {
+            Message::CloseSearch
+        } else {
+            Message::OpenSearch(0)
+        })
+        .padding([0, 7])
+        .style(move |theme, status| style::button::transparent(theme, status, searching)),
+        Some(if searching {
+            "Close the search"
+        } else {
+            "Add a ticker"
+        }),
+        TooltipPosition::Bottom,
+    );
+
+    // A pane shows the name in its title bar and has its own link group.
+    let mut title = row![].spacing(4).align_y(Alignment::Center);
+    if host == Host::Panel {
+        title = title.push(text("Watchlist").size(style::text_size::SECTION));
+    } else {
+        title = title.push(text("Chg is since 00:00 UTC").size(style::text_size::TINY));
+    }
+    title = title.push(space::horizontal());
+    if host == Host::Panel {
+        title = title.push(group_picker);
+    }
+    let title = title.push(search_button).push(tooltip(
+        button(icon_text(Icon::Edit, 12).align_x(Horizontal::Center))
+            .on_press(Message::ToggleEdit)
+            .padding([4, 6])
+            .style(move |theme, status| style::button::transparent(theme, status, editing)),
+        Some(if editing { "Done" } else { "Edit the list" }),
+        TooltipPosition::Bottom,
+    ));
+
+    if let Some(search) = &state.search {
+        let mut content = column![title, search_view(list, table, search)].spacing(6);
+        content = content.padding(padding::right(8).top(4));
+        return match host {
+            Host::Panel => content.width(list.width).into(),
+            Host::Pane => content.width(Length::Fill).padding(8).into(),
+        };
+    }
 
     let sort = list.sort;
     let right = Horizontal::Right;
@@ -302,7 +454,7 @@ pub fn view<'a>(
 
     if list.is_empty() {
         rows = rows.push(
-            text("Star tickers in the ticker list (search icon) to add them here.")
+            text("Add tickers with + above, or star them in the ticker list.")
                 .size(style::text_size::BODY),
         );
     }
@@ -358,10 +510,136 @@ pub fn view<'a>(
         );
     }
 
+    let mut content = column![title].spacing(6);
+    if host == Host::Panel {
+        content = content.push(text("Chg is since 00:00 UTC").size(style::text_size::TINY));
+    }
+    let content = content.push(columns).push(
+        scrollable(rows)
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new()
+                    .width(3)
+                    .scroller_width(3)
+                    .spacing(3),
+            ))
+            .height(Length::Fill),
+    );
+
+    match host {
+        Host::Panel => content
+            .padding(padding::right(8).top(4))
+            .width(list.width)
+            .into(),
+        Host::Pane => content.padding(8).width(Length::Fill).into(),
+    }
+}
+
+/// One search result: a known ticker whose symbol matches the query.
+struct Hit {
+    ticker: Ticker,
+    rank: u8,
+    base: String,
+    suffix: String,
+}
+
+/// Every known ticker (all exchanges, perps and spot) matching the query,
+/// best first: the whole symbol, then its start, then anywhere; perps before
+/// spot, then by symbol and exchange.
+fn search_hits(table: &TickersTable, query: &str) -> Vec<Hit> {
+    let mut hits: Vec<Hit> = table
+        .metadata
+        .tickers()
+        .iter()
+        .filter_map(|(ticker, info): (&Ticker, &Option<TickerInfo>)| {
+            info.as_ref()?;
+            let full = ticker.display_symbol_and_type().0;
+            let perp = ticker.market_type() != MarketKind::Spot;
+            let (base, suffix) = short_label(&full, perp);
+            let rank = search_rank(query, &base, &full)?;
+            Some(Hit {
+                ticker: *ticker,
+                rank,
+                base,
+                suffix,
+            })
+        })
+        .collect();
+    hits.sort_by(|a, b| {
+        let spot = |hit: &Hit| hit.ticker.market_type() == MarketKind::Spot;
+        (a.rank, spot(a), &a.base, a.ticker.to_string()).cmp(&(
+            b.rank,
+            spot(b),
+            &b.base,
+            b.ticker.to_string(),
+        ))
+    });
+    hits.truncate(MAX_RESULTS);
+    hits
+}
+
+fn search_view<'a>(
+    list: &'a Watchlist,
+    table: &'a TickersTable,
+    search: &'a Search,
+) -> Element<'a, Message> {
+    let choices: Vec<SectionChoice> = list
+        .sections
+        .iter()
+        .enumerate()
+        .map(|(index, section)| SectionChoice {
+            index,
+            name: section.name.clone(),
+        })
+        .collect();
+    // A new list has no section yet; the first ticker makes "Favorites".
+    let section = search.section.min(choices.len().saturating_sub(1));
+    let selected = choices.get(section).cloned();
+
+    let mut bar = row![
+        text_input("Search, e.g. BTC or XAU", &search.query)
+            .id(search.input.clone())
+            .on_input(Message::SearchInput)
+            .size(style::text_size::BODY)
+            .width(Length::Fill),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+    if choices.len() > 1 {
+        bar = bar.push(tooltip(
+            pick_list(choices, selected, |choice: SectionChoice| {
+                Message::SearchSection(choice.index)
+            })
+            .text_size(style::text_size::BODY)
+            .padding([2, 6]),
+            Some("Section the ticker goes into"),
+            TooltipPosition::Bottom,
+        ));
+    }
+    bar = bar.push(tooltip(
+        icon_button(Icon::Close, Message::CloseSearch),
+        Some("Close the search"),
+        TooltipPosition::Left,
+    ));
+
+    let mut rows = column![].spacing(1);
+    let query = search.query.trim();
+    if query.is_empty() {
+        rows = rows.push(
+            text("Type a symbol. Every exchange you use is searched, perps and spot.")
+                .size(style::text_size::BODY),
+        );
+    } else {
+        let hits = search_hits(table, query);
+        if hits.is_empty() {
+            rows = rows.push(text("No ticker matches").size(style::text_size::BODY));
+        }
+        for hit in hits {
+            rows = rows.push(search_row(list, hit, section));
+        }
+    }
+
     column![
-        title,
-        text("Chg is since 00:00 UTC").size(style::text_size::TINY),
-        columns,
+        bar,
         scrollable(rows)
             .direction(scrollable::Direction::Vertical(
                 scrollable::Scrollbar::new()
@@ -372,9 +650,67 @@ pub fn view<'a>(
             .height(Length::Fill),
     ]
     .spacing(6)
-    .padding(padding::right(8).top(4))
-    .width(list.width)
     .into()
+}
+
+fn search_row(list: &Watchlist, hit: Hit, section: usize) -> Element<'_, Message> {
+    let ticker = hit.ticker;
+    let market = match ticker.market_type() {
+        MarketKind::Spot => "spot",
+        MarketKind::LinearPerps | MarketKind::InversePerps => "perp",
+    };
+    let home = list
+        .sections
+        .iter()
+        .enumerate()
+        .find(|(_, s)| s.tickers.contains(&ticker));
+    let status = match home {
+        Some((index, _)) if index == section => "added".to_owned(),
+        Some((_, s)) => format!("in {}, move here", s.name),
+        None => String::new(),
+    };
+    let added = matches!(home, Some((index, _)) if index == section);
+
+    let dim = |theme: &Theme| iced::widget::text::Style {
+        color: Some(
+            theme
+                .extended_palette()
+                .background
+                .weak
+                .text
+                .scale_alpha(0.6),
+        ),
+    };
+
+    let content = row![
+        icon_text(style::venue_icon(ticker.exchange.venue()), 11),
+        text(hit.base)
+            .size(style::text_size::BODY)
+            .wrapping(text::Wrapping::None),
+        text(hit.suffix)
+            .size(style::text_size::TINY)
+            .wrapping(text::Wrapping::None)
+            .style(dim),
+        text(format!("{} {market}", ticker.exchange.venue()))
+            .size(style::text_size::TINY)
+            .wrapping(text::Wrapping::None)
+            .style(dim),
+        space::horizontal(),
+        text(status)
+            .size(style::text_size::TINY)
+            .wrapping(text::Wrapping::None),
+    ]
+    .spacing(4)
+    .clip(true)
+    .align_y(Alignment::Center);
+
+    button(content)
+        .on_press_maybe((!added).then_some(Message::AddTicker(ticker, section)))
+        .width(Length::Fill)
+        .height(ROW_HEIGHT)
+        .padding([0, 6])
+        .style(|theme, status| style::button::transparent(theme, status, false))
+        .into()
 }
 
 fn section_header(
@@ -410,6 +746,18 @@ fn section_header(
             icon_button(
                 Icon::ChevronDown,
                 Message::MoveSection(index, Direction::Down)
+            ),
+            tooltip(
+                button(
+                    text("+")
+                        .size(style::text_size::BODY)
+                        .align_x(Horizontal::Center)
+                )
+                .on_press(Message::OpenSearch(index))
+                .padding([0, 5])
+                .style(|theme, status| style::button::transparent(theme, status, false)),
+                Some("Add a ticker to this section"),
+                TooltipPosition::Left,
             ),
         ]
         .spacing(2)

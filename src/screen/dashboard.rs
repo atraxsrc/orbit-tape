@@ -60,6 +60,9 @@ pub enum Message {
 pub struct Dashboard {
     pub panes: pane_grid::State<pane::State>,
     pub focus: Option<(window::Id, pane_grid::Pane)>,
+    /// The last focused pane that isn't a watchlist: where a watchlist click
+    /// with no link group goes, since clicking the watchlist focuses it.
+    chart_focus: Option<(window::Id, pane_grid::Pane)>,
     pub popout: HashMap<window::Id, (pane_grid::State<pane::State>, WindowSpec)>,
     pub streams: UniqueStreams,
     pub chart_settings: ChartSettings,
@@ -70,6 +73,7 @@ impl Default for Dashboard {
         Self {
             panes: pane_grid::State::with_configuration(Self::default_pane_config()),
             focus: None,
+            chart_focus: None,
             streams: UniqueStreams::default(),
             popout: HashMap::new(),
             chart_settings: ChartSettings::default(),
@@ -93,6 +97,11 @@ pub enum Event {
         command: presets::Command,
     },
     IndicatorCatalog(manifest::Message),
+    /// A watchlist pane's change to the shared list (the sidebar's).
+    Watchlist(
+        crate::screen::sidebar::watchlist::Message,
+        Option<LinkGroup>,
+    ),
 }
 
 impl Dashboard {
@@ -115,6 +124,7 @@ impl Dashboard {
         Self {
             panes,
             focus: None,
+            chart_focus: None,
             streams: UniqueStreams::default(),
             popout,
             chart_settings,
@@ -277,6 +287,7 @@ impl Dashboard {
                                 state.modal = None;
 
                                 if let Some(ticker_info) = maybe_ticker_info
+                                    && !matches!(state.content, pane::Content::Watchlist(_))
                                     && state.stream_pair() != Some(ticker_info)
                                 {
                                     Some((ticker_info, state.content.kind()))
@@ -401,10 +412,29 @@ impl Dashboard {
 
     fn set_focus(&mut self, window: window::Id, pane: pane_grid::Pane) {
         self.focus = Some((window, pane));
+        if !self.is_watchlist_pane(window, pane) {
+            self.chart_focus = Some((window, pane));
+        }
     }
 
     pub fn clear_focus(&mut self) {
         self.focus = None;
+    }
+
+    fn is_watchlist_pane(&self, window: window::Id, pane: pane_grid::Pane) -> bool {
+        let state = match self.popout.get(&window) {
+            Some((panes, _)) => panes.get(pane),
+            None => self.panes.get(pane),
+        };
+        state.is_some_and(|state| matches!(state.content, pane::Content::Watchlist(_)))
+    }
+
+    /// Whether a watchlist pane is in this layout (main window or popouts).
+    pub fn has_watchlist_pane(&self) -> bool {
+        self.panes
+            .iter()
+            .chain(self.popout.values().flat_map(|(panes, _)| panes.iter()))
+            .any(|(_, state)| matches!(state.content, pane::Content::Watchlist(_)))
     }
 
     fn default_pane_config() -> Configuration<pane::State> {
@@ -563,6 +593,7 @@ impl Dashboard {
         &'a self,
         main_window: &'a Window,
         tickers_table: &'a TickersTable,
+        watchlist: &'a data::watchlist::Watchlist,
         timezone: UserTimezone,
         pixel_ratio: PixelRatio,
         theme: &'a ThemeState,
@@ -580,6 +611,7 @@ impl Dashboard {
                 timezone,
                 pixel_ratio,
                 tickers_table,
+                watchlist,
                 theme,
                 chart_resources,
             )
@@ -600,6 +632,7 @@ impl Dashboard {
         window: window::Id,
         main_window: &'a Window,
         tickers_table: &'a TickersTable,
+        watchlist: &'a data::watchlist::Watchlist,
         timezone: UserTimezone,
         pixel_ratio: PixelRatio,
         theme: &'a ThemeState,
@@ -619,6 +652,7 @@ impl Dashboard {
                         timezone,
                         pixel_ratio,
                         tickers_table,
+                        watchlist,
                         theme,
                         chart_resources,
                     )
@@ -795,7 +829,9 @@ impl Dashboard {
         let pane_infos: Vec<(window::Id, pane_grid::Pane, ContentKind)> = self
             .iter_all_panes_mut(main_window)
             .filter_map(|(window, pane, state)| {
-                (state.link_group == Some(group)).then(|| (window, pane, state.content.kind()))
+                (state.link_group == Some(group)
+                    && !matches!(state.content, pane::Content::Watchlist(_)))
+                .then(|| (window, pane, state.content.kind()))
             })
             .collect();
         if pane_infos.is_empty() {
@@ -825,6 +861,16 @@ impl Dashboard {
         main_window: window::Id,
         ticker_info: TickerInfo,
     ) -> Task<Message> {
+        // A watchlist pane in focus (it was just clicked) hands over to the
+        // chart focused before it.
+        if let Some((window, pane)) = self.focus
+            && self.is_watchlist_pane(window, pane)
+        {
+            self.focus = self
+                .chart_focus
+                .filter(|(window, pane)| self.get_pane(main_window, *window, *pane).is_some());
+        }
+
         let initial_pane = if self.focus.is_none() && self.panes.len() == 1 {
             self.panes.iter().next().map(|(pane_id, _)| *pane_id)
         } else {
@@ -1414,6 +1460,9 @@ impl Dashboard {
                 None,
             ),
             Some(pane::Effect::FocusWidget(id)) => (iced::widget::operation::focus(id), None),
+            Some(pane::Effect::Watchlist(message, group)) => {
+                (Task::none(), Some(Event::Watchlist(message, group)))
+            }
             Some(pane::Effect::OpenNetworkSettings) => {
                 (Task::none(), Some(Event::OpenNetworkSettings))
             }

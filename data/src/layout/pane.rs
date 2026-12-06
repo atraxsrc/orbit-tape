@@ -58,6 +58,13 @@ pub enum Pane {
         #[serde(deserialize_with = "ok_or_default", default)]
         link_group: Option<LinkGroup>,
     },
+    /// The watchlist (`crate::watchlist`), shown in a pane. The list itself
+    /// is saved once, in the sidebar state; versions without this variant
+    /// read it as a Starter pane.
+    Watchlist {
+        #[serde(deserialize_with = "ok_or_default", default)]
+        link_group: Option<LinkGroup>,
+    },
 }
 
 impl Default for Pane {
@@ -156,15 +163,17 @@ pub enum ContentKind {
     CandlestickChart,
     TimeAndSales,
     Ladder,
+    Watchlist,
 }
 
 impl ContentKind {
-    pub const ALL: [ContentKind; 5] = [
+    pub const ALL: [ContentKind; 6] = [
         ContentKind::Starter,
         ContentKind::ShaderHeatmap,
         ContentKind::CandlestickChart,
         ContentKind::TimeAndSales,
         ContentKind::Ladder,
+        ContentKind::Watchlist,
     ];
 }
 
@@ -176,6 +185,7 @@ impl std::fmt::Display for ContentKind {
             ContentKind::CandlestickChart => "Candlestick Chart",
             ContentKind::TimeAndSales => "Time&Sales",
             ContentKind::Ladder => "DOM/Ladder",
+            ContentKind::Watchlist => "Watchlist",
         };
         write!(f, "{s}")
     }
@@ -225,7 +235,7 @@ impl PaneSetup {
                         Basis::default_kline_time(Some(base_ticker), Timeframe::M5)
                     }))
                 }
-                ContentKind::Starter | ContentKind::TimeAndSales => None,
+                ContentKind::Starter | ContentKind::TimeAndSales | ContentKind::Watchlist => None,
             };
 
         let tick_multiplier = match content_kind {
@@ -241,9 +251,10 @@ impl PaneSetup {
                 };
                 Some(tm)
             }
-            ContentKind::CandlestickChart | ContentKind::TimeAndSales | ContentKind::Starter => {
-                current_tick_multiplier
-            }
+            ContentKind::CandlestickChart
+            | ContentKind::TimeAndSales
+            | ContentKind::Starter
+            | ContentKind::Watchlist => current_tick_multiplier,
         };
 
         let price_step = match tick_multiplier {

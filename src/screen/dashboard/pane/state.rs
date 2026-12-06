@@ -27,7 +27,7 @@ use crate::{
     notify::Notifications,
     screen::{
         dashboard::pane::{Action, settings},
-        sidebar::tickers_table::TickersTable,
+        sidebar::{tickers_table::TickersTable, watchlist},
     },
     style::{self, Icon, icon_text},
     theme::ThemeState,
@@ -69,6 +69,9 @@ pub enum Effect {
     OpenUrl(String),
     OpenNetworkSettings,
     SharedChartResources(Box<ChartResourcesMessage>),
+    /// A watchlist pane's change to the shared list; clicked tickers go to
+    /// this link group.
+    Watchlist(watchlist::Message, Option<LinkGroup>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +114,7 @@ pub enum Event {
     Settings(settings::Message),
     StreamModifierChanged(modal::stream::Message),
     MiniTickersListInteraction(modal::pane::mini_tickers_list::Message),
+    Watchlist(watchlist::Message),
 }
 
 pub struct State {
@@ -200,6 +204,11 @@ impl State {
             self.close_inspector();
             self.settings.selected_basis = None;
             self.settings.tick_multiply = None;
+        }
+
+        // A watchlist pane shows no ticker of its own.
+        if kind == ContentKind::Watchlist {
+            return Vec::new();
         }
 
         let base_ticker = tickers[0];
@@ -310,7 +319,7 @@ impl State {
 
                     (content, streams)
                 }
-                ContentKind::Starter => unreachable!(),
+                ContentKind::Starter | ContentKind::Watchlist => unreachable!(),
             }
         };
 
@@ -374,6 +383,7 @@ impl State {
         timezone: UserTimezone,
         pixel_ratio: PixelRatio,
         tickers_table: &'a TickersTable,
+        watchlist: &'a data::watchlist::Watchlist,
         theme: &'a ThemeState,
         chart_resources: &'a SharedChartResources,
     ) -> pane_grid::Content<'a, Message, Theme, Renderer> {
@@ -385,7 +395,16 @@ impl State {
             })]
         };
 
-        if let Some(kind) = self.stream_pair_kind() {
+        if matches!(self.content, Content::Watchlist(_)) {
+            top_left_buttons = top_left_buttons.push(
+                row![
+                    icon_text(Icon::StarFilled, 12),
+                    text("Watchlist").size(crate::style::text_size::SECTION)
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
+        } else if let Some(kind) = self.stream_pair_kind() {
             let (base_ti, extra) = match kind {
                 StreamPairKind::MultiSource(list) => (list[0], list.len().saturating_sub(1)),
                 StreamPairKind::SingleSource(ti) => (ti, 0),
@@ -544,6 +563,14 @@ impl State {
 
                 base
             }
+            Content::Watchlist(view) => watchlist::view(
+                watchlist,
+                tickers_table,
+                view,
+                watchlist::Host::Pane,
+                theme.accents(),
+            )
+            .map(move |message| Message::PaneEvent(id, Event::Watchlist(message))),
             Content::TimeAndSales(panel) => {
                 if let Some(panel) = panel {
                     panel.view(timezone).map(move |message| {
@@ -756,7 +783,7 @@ impl State {
                 self.content = Content::placeholder(kind);
                 self.settings.visual_config = None;
 
-                if !matches!(kind, ContentKind::Starter) {
+                if !matches!(kind, ContentKind::Starter | ContentKind::Watchlist) {
                     self.streams = ResolvedStream::waiting(vec![]);
                     let modal = Modal::MiniTickersList(MiniPanel::new());
 
@@ -794,6 +821,18 @@ impl State {
             }
             Event::DeleteNotification(idx) => {
                 self.notifications.remove(idx);
+            }
+            Event::Watchlist(message) => {
+                let Content::Watchlist(view) = &mut self.content else {
+                    return None;
+                };
+                return match view.update(&message) {
+                    watchlist::Outcome::Done => None,
+                    watchlist::Outcome::Focus(id) => Some(Effect::FocusWidget(id)),
+                    watchlist::Outcome::Persist | watchlist::Outcome::Shared => {
+                        Some(Effect::Watchlist(message, self.link_group))
+                    }
+                };
             }
             Event::StreamModifierChanged(message) => {
                 if let Some(Modal::StreamModifier(mut modifier)) = self.modal.take() {

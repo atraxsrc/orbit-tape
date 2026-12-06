@@ -23,13 +23,19 @@ pub enum Message {
     TickersTable(self::tickers_table::Message),
     ToggleWatchlist,
     Watchlist(self::watchlist::Message),
+    /// A list change from a watchlist pane, whose clicks go to this link
+    /// group. The pane handled its own edit mode and search already.
+    PaneWatchlist(
+        self::watchlist::Message,
+        Option<data::layout::pane::LinkGroup>,
+    ),
 }
 
 pub struct Sidebar {
     pub state: data::Sidebar,
     pub tickers_table: TickersTable,
-    /// The watchlist shows its edit controls.
-    watchlist_editing: bool,
+    /// The panel's edit mode and search (each pane keeps its own).
+    watchlist_view: watchlist::ViewState,
 }
 
 pub enum Action {
@@ -39,7 +45,8 @@ pub enum Action {
     ),
     ErrorOccurred(data::InternalError),
     MenuChanged(Option<sidebar::Menu>),
-    /// A ticker clicked in the watchlist, for the panes of this link group.
+    /// A ticker clicked in the watchlist, for the panes of this link group
+    /// (none: the focused chart).
     WatchlistSelected(exchange::TickerInfo, Option<data::layout::pane::LinkGroup>),
     /// The watchlist or the favorites changed: save the state now, so the
     /// change survives the app being killed instead of closed.
@@ -68,7 +75,7 @@ impl Sidebar {
             Self {
                 state,
                 tickers_table,
-                watchlist_editing: false,
+                watchlist_view: watchlist::ViewState::default(),
             },
             initial_fetch.map(Message::TickersTable),
         )
@@ -87,23 +94,29 @@ impl Sidebar {
             Message::ToggleWatchlist => {
                 let watchlist = &mut self.state.watchlist;
                 watchlist.open = !watchlist.open;
-                self.watchlist_editing = false;
+                self.watchlist_view.reset();
                 if watchlist.open {
                     // Fresh prices now rather than at the next 5 minute tick.
                     return self.update(Message::TickersTable(tickers_table::Message::FetchStats));
                 }
             }
             Message::Watchlist(msg) => {
-                let saves_now = msg.saves_now();
-                let leaves_edit_mode =
-                    matches!(msg, watchlist::Message::ToggleEdit) && self.watchlist_editing;
-                let before = self.state.watchlist.clone();
-                let (task, action) = self.update_watchlist(msg);
-                let changed = saves_now && self.state.watchlist != before;
-                if action.is_none() && (changed || leaves_edit_mode) {
-                    return (task, Some(Action::Persist));
+                return match self.watchlist_view.update(&msg) {
+                    watchlist::Outcome::Done => (Task::none(), None),
+                    watchlist::Outcome::Focus(id) => (iced::widget::operation::focus(id), None),
+                    watchlist::Outcome::Persist => (Task::none(), Some(Action::Persist)),
+                    watchlist::Outcome::Shared => {
+                        let group = self.state.watchlist.link_group;
+                        self.apply_watchlist(msg, group)
+                    }
+                };
+            }
+            Message::PaneWatchlist(msg, group) => {
+                // A pane leaving edit mode: keep its renames.
+                if matches!(msg, watchlist::Message::ToggleEdit) {
+                    return (Task::none(), Some(Action::Persist));
                 }
-                return (task, action);
+                return self.apply_watchlist(msg, group);
             }
             Message::TickersTable(msg) => {
                 let action = self.tickers_table.update(msg);
@@ -138,23 +151,53 @@ impl Sidebar {
         (Task::none(), None)
     }
 
-    fn update_watchlist(&mut self, message: watchlist::Message) -> (Task<Message>, Option<Action>) {
+    /// A change to the one shared list, from the panel or a pane. Clicked
+    /// tickers go to `group`. Saves right away after discrete changes.
+    fn apply_watchlist(
+        &mut self,
+        message: watchlist::Message,
+        group: Option<data::layout::pane::LinkGroup>,
+    ) -> (Task<Message>, Option<Action>) {
+        let saves_now = message.saves_now();
+        let before = self.state.watchlist.clone();
+        let (task, action) = self.update_watchlist(message, group);
+        if action.is_none() && saves_now && self.state.watchlist != before {
+            return (task, Some(Action::Persist));
+        }
+        (task, action)
+    }
+
+    fn update_watchlist(
+        &mut self,
+        message: watchlist::Message,
+        group: Option<data::layout::pane::LinkGroup>,
+    ) -> (Task<Message>, Option<Action>) {
         let list = &mut self.state.watchlist;
         match message {
             watchlist::Message::Select(ticker) => {
                 if let Some(info) = self.tickers_table.ticker_info(&ticker) {
-                    return (
-                        Task::none(),
-                        Some(Action::WatchlistSelected(info, list.link_group)),
-                    );
+                    return (Task::none(), Some(Action::WatchlistSelected(info, group)));
                 }
             }
             watchlist::Message::ToggleSection(index) => {
                 list.toggle_collapsed(index);
             }
-            watchlist::Message::ToggleEdit => {
-                self.watchlist_editing = !self.watchlist_editing;
+            watchlist::Message::AddTicker(ticker, section) => {
+                if !self.tickers_table.favorited_tickers.contains(&ticker) {
+                    // Starring syncs the list, which puts it in the last section.
+                    let _ = self.update(Message::TickersTable(
+                        tickers_table::Message::FavoriteTicker(ticker),
+                    ));
+                }
+                self.state.watchlist.place(ticker, section);
+                return (Task::none(), Some(Action::Persist));
             }
+            // Handled by each view (`watchlist::ViewState`).
+            watchlist::Message::ToggleEdit
+            | watchlist::Message::OpenSearch(_)
+            | watchlist::Message::CloseSearch
+            | watchlist::Message::SearchInput(_)
+            | watchlist::Message::SearchSection(_) => {}
             watchlist::Message::MoveTicker(ticker, direction) => {
                 list.move_ticker(ticker, direction);
             }
@@ -235,7 +278,8 @@ impl Sidebar {
             let panel = watchlist::view(
                 &state.watchlist,
                 &self.tickers_table,
-                self.watchlist_editing,
+                &self.watchlist_view,
+                watchlist::Host::Panel,
                 accents,
             )
             .map(Message::Watchlist);
@@ -260,10 +304,17 @@ impl Sidebar {
         .into()
     }
 
-    pub fn subscription(&self) -> Subscription<Message> {
+    /// `watchlist_pane`: a watchlist pane is on screen, so prices refresh
+    /// as often as with the panel open.
+    pub fn subscription(&self, watchlist_pane: bool) -> Subscription<Message> {
         self.tickers_table
-            .subscription(self.state.watchlist.open)
+            .subscription(self.state.watchlist.open || watchlist_pane)
             .map(Message::TickersTable)
+    }
+
+    /// The one watchlist, for the watchlist panes to draw.
+    pub fn watchlist(&self) -> &data::watchlist::Watchlist {
+        &self.state.watchlist
     }
 
     fn nav_buttons(
