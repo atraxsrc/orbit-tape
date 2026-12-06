@@ -39,10 +39,13 @@ direction, status, entry, stop, t1, t2, and tags from its Context: \
 and your BTC read (kind read, coin BTC, direction bullish, bearish or \
 neutral, bull_level and bear_level from your bull and bear cases, a \
 one-line note). Duplicates of recent calls are skipped by the tool.
-4. Reply with the report, short and phone-readable, plain text, no tables:
+4. Reply with the report, short and phone-readable, plain text, no tables. \
+Start directly with the report: no preface, no line about what you are \
+doing or have done:
    - One line on the market regime: BTC and ETH 12H bias, daily RSI and week %, \
 plus BTC's and ETH's bias-flip levels with their distance.
-   - \"ANALYST:\" 4 to 6 lines, your own read as an experienced analyst, \
+   - \"ANALYST:\" at most 6 short lines, one idea each, no more than about \
+25 words a line, your own read as an experienced analyst, \
 built only on the tool numbers: (a) BTC's cycle position from btc_cycle: \
 days since the high and the drawdown against the past cycles' ranges (by \
 this many days after the high, had their bottoms come?), weekly RSI and the \
@@ -160,6 +163,12 @@ mod tests {
         ] {
             assert!(DAILY_REPORT.contains(part), "{part}");
         }
+    }
+
+    #[test]
+    fn the_report_starts_with_itself_and_keeps_the_analyst_part_short() {
+        assert!(DAILY_REPORT.contains("Start directly with the report"));
+        assert!(DAILY_REPORT.contains("at most 6 short lines"));
     }
 
     #[test]
