@@ -52,9 +52,13 @@ work; see [Credits](#credits).
   labelled "missed while closed"; an alert delivered before a restart is
   not delivered again.
 - **Price alerts:** right-click the price chart and pick "Add alert at <price>".
-  The alert line fires once when the live price crosses it, then stays on the
-  chart as "Alert fired" until you right-click it and re-arm it. Drag the line
-  to move the alert. Right-click and "Remove alert" deletes the line; to keep
+  The alert line fires every time the live price crosses it (at most once per
+  bar of the chart's timeframe) and stays armed. Set it to "Once only" in the
+  saved alerts list to have it fire once and then show "Alert fired" until you
+  right-click it and re-arm it. Drag the line
+  to move the alert, or click the line and type an exact price in its
+  toolbar's price box (Enter moves it; works for any horizontal line on the
+  price chart). Right-click and "Remove alert" deletes the line; to keep
   the line, untick "Alert" in its toolbar. Any horizontal line can be turned
   into an alert from its toolbar. The same menu can remove all alerts,
   drawings, indicators or studies at once.

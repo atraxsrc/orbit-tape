@@ -3,7 +3,8 @@
 //!
 //! - A line with an alert and no saved alert yet (a new one, or one from a
 //!   layout saved before alerts were shared) is saved as an alert that fires
-//!   once on a cross either way.
+//!   every time price crosses it, either way ("Every time"; the alert list
+//!   can switch it to "Once only").
 //! - Moving, arming or disarming a line changes its saved alert; a line
 //!   deleted on the chart deletes it.
 //! - A saved alert changed elsewhere (the alert list, Claude, the engine
@@ -103,7 +104,7 @@ impl AlertSync {
                 level: level_of(y_unit, ticker_info),
             },
             message: String::new(),
-            frequency: Frequency::Once,
+            frequency: Frequency::EveryBar,
             channel: Channel::Desktop,
             enabled: armed,
             created_by: Creator::App,
@@ -358,7 +359,7 @@ mod tests {
         tools.clear_alert_id_for_test(line);
         let edits = run(&mut sync, &mut tools, &mut store);
         assert!(matches!(&edits[..], [StoreEdit::Add(alert)]
-            if alert.created_by == Creator::App && alert.frequency == Frequency::Once));
+            if alert.created_by == Creator::App && alert.frequency == Frequency::EveryBar));
         assert_eq!(saved_price(&store), [(60_000.0, true)]);
         assert_eq!(
             store.alerts[0].kind,
