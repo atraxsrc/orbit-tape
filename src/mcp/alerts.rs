@@ -7,8 +7,8 @@ use super::{OrbitTapeMcp, inputs, market_id, symbol_coin, timeframe, to_text, ut
 use crate::headless::PerpExchange;
 use crate::headless::{alert_plots, indicator_config};
 use data::config::alert_store::{
-    AlertKind, AlertStore, Channel, Creator, Frequency, MAX_ACTIVE, PriceCross, StoredAlert,
-    trim_float,
+    AlertKind, AlertStore, Channel, Creator, DUPLICATE_PCT, Frequency, MAX_ACTIVE, PriceCross,
+    StoredAlert, trim_float,
 };
 use data::config::shared_file;
 use exchange::Timeframe;
@@ -45,8 +45,9 @@ pub struct CreateAlertParams {
     /// 1m 3m 5m 15m 30m 1h 2h 4h 12h 1d 1w. Default 1h. Indicator alerts run on
     /// its closed bars; every_bar price alerts fire at most once per bar of it.
     pub timeframe: Option<String>,
-    /// once (fire, then turn off) or every_bar. Default: once for price
-    /// alerts, every_bar for indicator alerts.
+    /// every_bar (every time: fires each time the condition is met, at most
+    /// once per bar, and stays on until deleted; the default) or once (fire,
+    /// then turn off).
     pub frequency: Option<String>,
     /// desktop, ntfy (the user's phone) or both. Default desktop.
     pub channel: Option<String>,
@@ -95,9 +96,11 @@ fn parse_cross(text: &str) -> Option<PriceCross> {
 
 fn parse_frequency(text: &str) -> Result<Frequency, String> {
     match text.trim().to_lowercase().replace([' ', '-'], "_").as_str() {
-        "once" => Ok(Frequency::Once),
-        "every_bar" => Ok(Frequency::EveryBar),
-        _ => Err(format!("unknown frequency '{text}' (once or every_bar)")),
+        "once" | "once_only" => Ok(Frequency::Once),
+        "every_bar" | "every_time" => Ok(Frequency::EveryBar),
+        _ => Err(format!(
+            "unknown frequency '{text}' (once or every_bar, also called every_time)"
+        )),
     }
 }
 
@@ -236,7 +239,7 @@ impl OrbitTapeMcp {
 #[tool_router(router = alert_tool_router, vis = "pub(crate)")]
 impl OrbitTapeMcp {
     #[tool(
-        description = "Create a saved alert that Orbit Tape runs (also while the app is closed, when the user runs orbit-tape watch): a price crossing a level on live trades, or an indicator's alert condition on a closed bar. On a USDT perpetual (default) or, with market spot, an OKX USDT spot pair such as BTC-USDT. Returns the alert ID and a one-line summary. At most 50 active alerts. Only writes the local alerts file; places no orders."
+        description = "Create a saved alert that Orbit Tape runs (also while the app is closed, when the user runs orbit-tape watch): a price crossing a level on live trades, or an indicator's alert condition on a closed bar. On a USDT perpetual (default) or, with market spot, an OKX USDT spot pair such as BTC-USDT. Price alerts fire every time by default (each time price crosses, at most once per bar, and stay on until deleted); frequency once turns one off after it fires. A price alert on the same pair and side within 0.5% of any saved alert (active, paused or fired) is not created: the answer has duplicate true and the saved alert's ID. Returns the alert ID and a one-line summary. At most 50 active alerts. Only writes the local alerts file; places no orders."
     )]
     pub async fn create_alert(
         &self,
@@ -335,7 +338,7 @@ impl OrbitTapeMcp {
                 )
             })?;
             let level = valid_price(params.price.ok_or("price alerts need a price")?)?;
-            (AlertKind::Price { cross, level }, Frequency::Once)
+            (AlertKind::Price { cross, level }, Frequency::EveryBar)
         };
         let frequency = params
             .frequency
@@ -380,9 +383,26 @@ impl OrbitTapeMcp {
                 fired_at: None,
                 error: None,
             };
+            if let Some(saved) = store.price_duplicate(&alert) {
+                return Ok((saved.clone(), true));
+            }
             store.add(alert.clone())?;
-            Ok(alert)
+            Ok((alert, false))
         })?;
+        let (alert, duplicate) = alert;
+        if duplicate {
+            return to_text(&json!({
+                "id": alert.id,
+                "duplicate": true,
+                "summary": alert.summary(),
+                "note": format!(
+                    "not created: saved alert {} is on the same pair and side within {}% (it stays until the user deletes it)",
+                    alert.id,
+                    trim_float(DUPLICATE_PCT)
+                ),
+                "alert": alert_json(&alert),
+            }));
+        }
 
         let mut out = json!({
             "id": alert.id,

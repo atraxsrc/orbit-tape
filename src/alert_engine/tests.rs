@@ -135,7 +135,8 @@ fn price_alert_fires_on_recorded_trades_then_turns_off() {
         (HOUR + 1_000, 100_000.5), // crosses up
         (HOUR + 2_000, 99_999.0),  // crosses down, same hour
         (HOUR + 3_000, 100_001.0), // up again: `up` is off now
-        (2 * HOUR + 5, 100_010.0), // next hour, still above
+        (2 * HOUR + 5, 100_010.0), // next hour, still above: nothing
+        (2 * HOUR + 10, 99_990.0), // crosses down in the next hour
     ];
     let fired = core.on_trades(ticker, &trades, 10);
     let summary: Vec<(&str, &str)> = fired
@@ -147,7 +148,7 @@ fn price_alert_fires_on_recorded_trades_then_turns_off() {
         [
             ("up", "crossed above 100000.0"),
             ("either", "crossed above 100000.0"),
-            ("either", "still above 100000.0"),
+            ("either", "crossed below 100000.0"),
         ]
     );
     assert!(!core.store().get("up").unwrap().enabled);

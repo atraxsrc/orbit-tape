@@ -60,8 +60,8 @@ work; see [Credits](#credits).
   drawings, indicators or studies at once.
 - **Saved alerts:** price alerts and indicator alerts (an indicator's alert
   condition on a market and timeframe, also with no chart open) are saved in
-  `alerts.json`, listed under the bell in the sidebar with pause, once or
-  every bar, and desktop, phone ([ntfy](https://ntfy.sh)) or both. Claude can
+  `alerts.json`, listed under the bell in the sidebar with pause, "Once only" or
+  "Every time" (fires on each cross and stays on), and desktop, phone ([ntfy](https://ntfy.sh)) or both. Claude can
   create and manage them through the MCP server, on USDT perpetuals or OKX
   spot pairs. They fire while the app is
   open, and with `orbit-tape watch` also while it is closed. See

@@ -2342,7 +2342,7 @@ mod tests {
         let id = out["id"].as_str().unwrap().to_owned();
         assert_eq!(
             out["summary"],
-            "BTC-USDT-SWAP OKX 1h: price crosses above 62000 (once, desktop)"
+            "BTC-USDT-SWAP OKX 1h: price crosses above 62000 (every time, desktop)"
         );
         assert_eq!(out["alert"]["created_by"], "claude");
         assert_eq!(out["alert"]["exchange"], "okx");
@@ -2359,7 +2359,7 @@ mod tests {
         ))));
         assert_eq!(
             updated["summary"],
-            "BTC-USDT-SWAP OKX 1h: price crosses 61500.5 (every bar, desktop)"
+            "BTC-USDT-SWAP OKX 1h: price crosses 61500.5 (every time, desktop)"
         );
         assert_eq!(updated["alert"]["message"], "check the 4h");
 
@@ -2399,7 +2399,7 @@ mod tests {
         assert_eq!(alert["inputs"]["ctMode"], "true");
         assert_eq!(
             out["summary"],
-            "BTCUSDT Binance 1h: any roman.roman-setup alert (ctMode=true) (every bar, desktop)"
+            "BTCUSDT Binance 1h: any roman.roman-setup alert (ctMode=true) (every time, desktop)"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2413,7 +2413,7 @@ mod tests {
         ));
         assert_eq!(
             out["summary"],
-            "BTC-USDT OKX spot 1h: price crosses below 57700 (once, desktop)"
+            "BTC-USDT OKX spot 1h: price crosses below 57700 (every time, desktop)"
         );
         assert_eq!(out["alert"]["market"], "spot");
         assert_eq!(out["alert"]["exchange"], "okx");
@@ -2495,18 +2495,54 @@ mod tests {
     }
 
     #[test]
+    fn a_duplicate_price_alert_is_not_created() {
+        let (server, dir) = alert_server("duplicate");
+        let first = parse(create(
+            &server,
+            json!({"symbol": "BTC", "exchange": "okx", "condition": "crosses_below", "price": 40000}),
+        ));
+        // Fired once alerts still count.
+        block_on(server.update_alert(Parameters(
+            serde_json::from_value(json!({"id": first["id"], "enabled": false})).unwrap(),
+        )))
+        .unwrap();
+        let again = parse(create(
+            &server,
+            json!({"symbol": "BTC", "exchange": "okx", "condition": "crosses_below", "price": 40100}),
+        ));
+        assert_eq!(again["duplicate"], true);
+        assert_eq!(again["id"], first["id"]);
+        let saved: data::config::alert_store::AlertStore =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("alerts.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved.alerts.len(), 1);
+        // The other side, or 1% away, is a new alert.
+        let above = parse(create(
+            &server,
+            json!({"symbol": "BTC", "exchange": "okx", "condition": "crosses_above", "price": 40000}),
+        ));
+        assert!(above.get("duplicate").is_none());
+        let further = parse(create(
+            &server,
+            json!({"symbol": "BTC", "exchange": "okx", "condition": "crosses_below", "price": 40400}),
+        ));
+        assert!(further.get("duplicate").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn at_most_fifty_active_alerts() {
         let (server, dir) = alert_server("cap");
         for n in 0..50 {
             create(
                 &server,
-                json!({"symbol": "BTC", "exchange": "binance", "condition": "crosses_below", "price": 1000 + n}),
+                json!({"symbol": "BTC", "exchange": "binance", "condition": "crosses_below", "price": 1000 + 10 * n}),
             )
             .unwrap();
         }
         let error = create(
             &server,
-            json!({"symbol": "BTC", "exchange": "binance", "condition": "crosses_below", "price": 999}),
+            json!({"symbol": "BTC", "exchange": "binance", "condition": "crosses_below", "price": 500}),
         )
         .unwrap_err();
         assert!(error.contains("at most 50"), "{error}");
