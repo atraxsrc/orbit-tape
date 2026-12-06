@@ -1,3 +1,19 @@
+orbit-tape (0.13.5-1) unstable; urgency=medium
+
+  * Watchlist pane: pick "Watchlist" as a pane view to place the watchlist
+    anywhere in the layout, move it, split next to it or pop it out. All
+    watchlist panes and the sidebar panel show the same list; a pane's
+    clicks go to its own link group, or to the chart focused before it.
+  * "+" in the watchlist searches every known ticker (perps and spot) and
+    adds it to the chosen section; in edit mode each section has its own
+    "+".
+  * 1w timeframe on charts. Weeks open on Monday 00:00 UTC.
+  * Volume bars are colored by candle direction (theme green and red, both
+    settable), like TradingView. Overlay bars still show the bought vs
+    sold split where the exchange gives it.
+
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Sun, 06 Dec 2026 14:40:00 +0100
+
 orbit-tape (0.13.4-1) unstable; urgency=medium
 
   * "Hide indicators legend": a button under the chart's indicator legend
