@@ -44,6 +44,9 @@ pub enum Content {
     },
     TimeAndSales(Option<Box<TimeAndSales>>),
     Ladder(Option<Box<Ladder>>),
+    /// The watchlist; the list is the sidebar's, this is the pane's own
+    /// edit mode and search.
+    Watchlist(crate::screen::sidebar::watchlist::ViewState),
 }
 
 impl Content {
@@ -124,6 +127,7 @@ impl Content {
             }
             ContentKind::TimeAndSales => Content::TimeAndSales(None),
             ContentKind::Ladder => Content::Ladder(None),
+            ContentKind::Watchlist => Content::Watchlist(Default::default()),
         }
     }
 
@@ -196,7 +200,7 @@ impl Content {
             Content::Kline { chart, .. } => Some(chart.as_ref()?.last_maintenance_at()),
             Content::TimeAndSales(panel) => Some(panel.as_ref()?.last_update()),
             Content::Ladder(panel) => Some(panel.as_ref()?.last_update()),
-            Content::Starter => None,
+            Content::Starter | Content::Watchlist(_) => None,
             Content::ShaderHeatmap(HeatmapContent::Active(chart)) => chart.last_tick,
             Content::ShaderHeatmap(HeatmapContent::Parked(_)) => None,
         }
@@ -206,13 +210,13 @@ impl Content {
         match self {
             Content::Kline { .. } => Some(250),
             Content::Ladder(_) | Content::TimeAndSales(_) => Some(100),
-            Content::ShaderHeatmap(_) | Content::Starter => None,
+            Content::ShaderHeatmap(_) | Content::Starter | Content::Watchlist(_) => None,
         }
     }
 
     pub(super) fn invalidate(&mut self, now: Instant) -> Option<ChartAction> {
         match self {
-            Content::Starter => None,
+            Content::Starter | Content::Watchlist(_) => None,
             Content::Kline { chart, .. } => {
                 chart.as_mut().and_then(|chart| chart.invalidate(Some(now)))
             }
@@ -505,6 +509,7 @@ impl Content {
             Content::Ladder(_) => ContentKind::Ladder,
             Content::Starter => ContentKind::Starter,
             Content::ShaderHeatmap(_) => ContentKind::ShaderHeatmap,
+            Content::Watchlist(_) => ContentKind::Watchlist,
         }
     }
 
@@ -520,7 +525,7 @@ impl Content {
             Content::Kline { chart, .. } => chart.is_some(),
             Content::TimeAndSales(panel) => panel.is_some(),
             Content::Ladder(panel) => panel.is_some(),
-            Content::Starter => true,
+            Content::Starter | Content::Watchlist(_) => true,
         }
     }
 
@@ -591,6 +596,7 @@ impl Content {
                 ladder_cfg_view(panel.config).map(move |message| settings_message(pane, message)),
             ),
             Self::Starter
+            | Self::Watchlist(_)
             | Self::Kline { chart: None, .. }
             | Self::TimeAndSales(None)
             | Self::Ladder(None)
@@ -614,6 +620,7 @@ impl PartialEq for Content {
                 | (Content::Kline { .. }, Content::Kline { .. })
                 | (Content::TimeAndSales(_), Content::TimeAndSales(_))
                 | (Content::Ladder(_), Content::Ladder(_))
+                | (Content::Watchlist(_), Content::Watchlist(_))
         )
     }
 }

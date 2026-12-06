@@ -85,13 +85,12 @@ pub enum Timeframe {
     H12,
     D1,
     /// Weeks open on Monday 00:00 UTC, not on a multiple of 7 days since
-    /// 1970 (a Thursday). Fetched for the headless tools only; charts do not
-    /// offer it (see `Timeframe::KLINE`).
+    /// 1970 (a Thursday): bar opens go through `UnixMs::floor_to`.
     W1,
 }
 
 impl Timeframe {
-    pub const KLINE: [Timeframe; 10] = [
+    pub const KLINE: [Timeframe; 11] = [
         Timeframe::M1,
         Timeframe::M3,
         Timeframe::M5,
@@ -102,6 +101,7 @@ impl Timeframe {
         Timeframe::H4,
         Timeframe::H12,
         Timeframe::D1,
+        Timeframe::W1,
     ];
 
     pub const HEATMAP: [Timeframe; 5] = [

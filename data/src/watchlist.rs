@@ -370,6 +370,57 @@ impl Watchlist {
             None => false,
         }
     }
+
+    /// Puts a ticker at the end of section `index`, taking it out of the
+    /// section it was in. Used after starring it from the watchlist's
+    /// search, since a new favorite first lands in the last section. A
+    /// missing section means the last one. Opens the section if collapsed.
+    pub fn place(&mut self, ticker: Ticker, index: usize) -> bool {
+        if self.sections.is_empty() {
+            self.sections.push(Section::named(DEFAULT_SECTION));
+        }
+        let index = index.min(self.sections.len() - 1);
+        if let Some((s, i)) = self.position(ticker) {
+            if s == index {
+                return false;
+            }
+            self.sections[s].tickers.remove(i);
+        }
+        let section = &mut self.sections[index];
+        section.tickers.push(ticker);
+        section.collapsed = false;
+        true
+    }
+}
+
+/// How well a search query matches a ticker's short symbol ("AAVE" for
+/// `AAVE-USDT-SWAP`): 0 for the whole symbol, 1 for its start, 2 anywhere in
+/// it or in the full exchange symbol. `None` when it doesn't match. Case is
+/// ignored, as are '-', '/' and spaces in the query.
+pub fn search_rank(query: &str, short: &str, full: &str) -> Option<u8> {
+    let query: String = query
+        .chars()
+        .filter(|c| !matches!(c, '-' | '/' | ' '))
+        .flat_map(char::to_uppercase)
+        .collect();
+    if query.is_empty() {
+        return None;
+    }
+    let short = short.to_uppercase();
+    let full: String = full
+        .chars()
+        .filter(|c| *c != '-')
+        .flat_map(char::to_uppercase)
+        .collect();
+    if short == query {
+        Some(0)
+    } else if short.starts_with(&query) {
+        Some(1)
+    } else if short.contains(&query) || full.contains(&query) {
+        Some(2)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -668,5 +719,58 @@ mod tests {
             serde_json::from_str::<Watchlist>("{}").unwrap(),
             Watchlist::default()
         );
+    }
+
+    #[test]
+    fn place_moves_a_ticker_into_the_chosen_section() {
+        let mut list = two_sections();
+        // A new favorite lands in the last section; place moves it.
+        let sol = t("SOL-USDT-SWAP");
+        list.sync(
+            [
+                t("BTC-USDT-SWAP"),
+                t("ETH-USDT-SWAP"),
+                t("XAU-USDT-SWAP"),
+                t("XAG-USDT-SWAP"),
+                sol,
+            ]
+            .iter(),
+        );
+        assert_eq!(list.sections[1].tickers.last(), Some(&sol));
+        list.sections[0].collapsed = true;
+        assert!(list.place(sol, 0));
+        assert_eq!(
+            names(&list),
+            vec![
+                vec!["BTC-USDT-SWAP", "ETH-USDT-SWAP", "SOL-USDT-SWAP"],
+                vec!["XAU-USDT-SWAP", "XAG-USDT-SWAP"],
+            ]
+        );
+        assert!(!list.sections[0].collapsed, "the section opens");
+        // Already there: nothing changes.
+        assert!(!list.place(sol, 0));
+        // A section past the end means the last one.
+        assert!(list.place(sol, 9));
+        assert_eq!(list.sections[1].tickers.last(), Some(&sol));
+    }
+
+    #[test]
+    fn place_on_an_empty_list_makes_the_default_section() {
+        let mut list = Watchlist::default();
+        assert!(list.place(t("BTC-USDT-SWAP"), 0));
+        assert_eq!(list.sections[0].name, DEFAULT_SECTION);
+        assert_eq!(names(&list), vec![vec!["BTC-USDT-SWAP"]]);
+    }
+
+    #[test]
+    fn search_ranks_whole_symbol_then_start_then_anywhere() {
+        assert_eq!(search_rank("btc", "BTC", "BTC-USDT-SWAP"), Some(0));
+        assert_eq!(search_rank("bt", "BTC", "BTC-USDT-SWAP"), Some(1));
+        assert_eq!(search_rank("tc", "BTC", "BTCUSDT"), Some(2));
+        // The quote is in the full symbol only.
+        assert_eq!(search_rank("btcusdt", "BTC", "BTC-USDT-SWAP"), Some(2));
+        assert_eq!(search_rank("BTC-USDT", "BTC", "BTCUSDT"), Some(2));
+        assert_eq!(search_rank("eth", "BTC", "BTCUSDT"), None);
+        assert_eq!(search_rank("  ", "BTC", "BTCUSDT"), None);
     }
 }

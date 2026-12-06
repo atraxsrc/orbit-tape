@@ -250,6 +250,9 @@ impl From<&pane::State> for data::Pane {
                 settings: pane.settings.clone(),
                 link_group: pane.link_group,
             },
+            pane::Content::Watchlist(_) => data::Pane::Watchlist {
+                link_group: pane.link_group,
+            },
         }
     }
 }
@@ -332,6 +335,12 @@ pub fn configuration(pane: data::Pane) -> Configuration<pane::State> {
                 link_group,
             ))
         }
+        data::Pane::Watchlist { link_group } => Configuration::Pane(pane::State::from_config(
+            pane::Content::Watchlist(Default::default()),
+            vec![],
+            data::layout::pane::Settings::default(),
+            link_group,
+        )),
     }
 }
 

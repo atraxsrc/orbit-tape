@@ -85,9 +85,9 @@ pub fn coin(symbol: &str) -> String {
         .to_owned()
 }
 
-/// Timeframes the exchanges serve as candles: the chart ones plus 1w.
+/// Timeframes the exchanges serve as candles, the same as the charts'.
 pub fn timeframes() -> impl Iterator<Item = Timeframe> {
-    Timeframe::KLINE.into_iter().chain([Timeframe::W1])
+    Timeframe::KLINE.into_iter()
 }
 
 pub fn parse_timeframe(text: &str) -> Result<Timeframe, String> {

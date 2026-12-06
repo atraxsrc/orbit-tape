@@ -526,6 +526,9 @@ impl OrbitTape {
                     Some(dashboard::Event::IndicatorCatalog(message)) => {
                         self.update_shared_chart_resources(message)
                     }
+                    Some(dashboard::Event::Watchlist(message, group)) => self.update(
+                        Message::Sidebar(screen::sidebar::Message::PaneWatchlist(message, group)),
+                    ),
                     None => Task::none(),
                 };
 
@@ -1159,6 +1162,7 @@ impl OrbitTape {
                 .view(
                     &self.main_window,
                     tickers_table,
+                    self.sidebar.watchlist(),
                     self.settings.timezone,
                     pixel_ratio,
                     &self.theme,
@@ -1190,6 +1194,7 @@ impl OrbitTape {
                         id,
                         &self.main_window,
                         tickers_table,
+                        self.sidebar.watchlist(),
                         self.settings.timezone,
                         pixel_ratio,
                         &self.theme,
@@ -1246,7 +1251,11 @@ impl OrbitTape {
 
     fn subscription(&self) -> Subscription<Message> {
         let window_events = window::events().map(Message::WindowEvent);
-        let sidebar = self.sidebar.subscription().map(Message::Sidebar);
+        let watchlist_pane = self.active_dashboard().has_watchlist_pane();
+        let sidebar = self
+            .sidebar
+            .subscription(watchlist_pane)
+            .map(Message::Sidebar);
 
         let exchange_streams = self
             .active_dashboard()
