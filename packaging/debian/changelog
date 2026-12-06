@@ -1,3 +1,24 @@
+orbit-tape (0.13.7-1) unstable; urgency=medium
+
+  * Price alerts drawn on the chart start as "Every time" (each cross, at
+    most once per bar); "Once only" is still in the saved alerts list.
+  * Line toolbar price box: select a horizontal line on the price chart,
+    type an exact price and press Enter to move the line and its alert
+    there. Undo works as for a drag.
+  * MCP analyst tools: btc_cycle (BTC's cycle next to 2013-2015,
+    2017-2018 and 2021-2022, from a built-in Bitstamp weekly history),
+    market_structure (swings, trend, breaks, range, stretch, volume
+    climaxes, RSI divergences, support and resistance for any coin) and
+    record_calls / track_record (the report's calls kept in
+    journal.jsonl, readable by you only, and graded against later
+    candles).
+  * The daily report adds an ANALYST part (cycle position, structure, a
+    bull and a bear case with their levels, the track record) and a
+    Context line per setup (with or against the weekly trend, chasing or
+    not), and records its calls.
+
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Sun, 06 Dec 2026 17:55:00 +0100
+
 orbit-tape (0.13.6-1) unstable; urgency=medium
 
   * "Every time" price alerts fire on each cross of the level, at most once

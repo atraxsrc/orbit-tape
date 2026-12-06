@@ -57,6 +57,14 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.13.7" date="2026-12-06">
+      <description>
+        <p>Chart price alerts start as "Every time", a price box in the line
+        toolbar to place a line at an exact price, and analyst tools for the
+        MCP server and daily report: BTC's cycle against past cycles, market
+        structure for any coin, and a track record of the report's calls.</p>
+      </description>
+    </release>
     <release version="0.13.6" date="2026-12-06">
       <description>
         <p>"Every time" price alerts that fire on each cross and stay on,
