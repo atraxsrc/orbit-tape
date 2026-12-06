@@ -5,9 +5,9 @@
 //! already past the level when the alert starts does not fire until it comes
 //! back and crosses again.
 //!
-//! `once` alerts fire on the cross. `every_bar` alerts fire on the cross and
-//! then once per bar of the alert's timeframe while the price stays past the
-//! level; moving back resets them until the next cross.
+//! `once` alerts fire on the cross and turn off. `every_bar` ("every time")
+//! alerts fire on every cross, at most once per bar of the alert's
+//! timeframe, and stay on. Staying past the level does not fire again.
 
 use data::config::alert_store::{Frequency, PriceCross};
 
@@ -22,15 +22,11 @@ pub enum Side {
 pub enum Fire {
     /// Crossed the level this way.
     Crossed(Side),
-    /// `every_bar`: still past the level on a new bar.
-    Stays(Side),
 }
 
 /// One alert's memory between trades.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PriceState {
-    /// `every_bar`: the side it crossed to, while the price stays there.
-    across: Option<Side>,
     /// Open time of the bar it last fired in.
     fired_bar: Option<u64>,
 }
@@ -67,33 +63,12 @@ impl PriceRule {
                 }
             }
         };
-        let every_bar = self.frequency == Frequency::EveryBar;
-
-        if let Some(side) = crossed {
-            if every_bar {
-                state.across = Some(side);
-                if state.fired_bar == Some(bar) {
-                    return None;
-                }
-            }
-            state.fired_bar = Some(bar);
-            return Some(Fire::Crossed(side));
-        }
-
-        let side = state.across?;
-        let stays = match side {
-            Side::Above => price >= level,
-            Side::Below => price <= level,
-        };
-        if !stays {
-            state.across = None;
-            return None;
-        }
-        if state.fired_bar == Some(bar) {
+        let side = crossed?;
+        if self.frequency == Frequency::EveryBar && state.fired_bar == Some(bar) {
             return None;
         }
         state.fired_bar = Some(bar);
-        Some(Fire::Stays(side))
+        Some(Fire::Crossed(side))
     }
 
     /// A candle seen instead of its trades (after a reconnect): the price went
@@ -190,20 +165,29 @@ mod tests {
     }
 
     #[test]
-    fn every_bar_fires_once_per_bar_while_across() {
+    fn every_time_fires_on_each_cross_once_per_bar() {
         assert_eq!(
             run(rule(PriceCross::Above, Frequency::EveryBar), MINUTE, TRADES),
+            // First minute: the cross; the second cross in it is skipped.
+            // Staying above in the next minutes fires nothing.
+            [(20_000, Fire::Crossed(Side::Above))]
+        );
+        assert_eq!(
+            run(rule(PriceCross::Below, Frequency::EveryBar), MINUTE, TRADES),
             [
-                // First minute: the cross; the second cross in it is skipped.
-                (20_000, Fire::Crossed(Side::Above)),
-                // Still above in the second and third minutes.
-                (70_000, Fire::Stays(Side::Above)),
-                (130_000, Fire::Stays(Side::Above)),
+                (40_000, Fire::Crossed(Side::Below)),
+                (190_000, Fire::Crossed(Side::Below))
             ]
         );
-        // Either way: after the drop it stays below in the fifth minute.
-        let fired = run(rule(PriceCross::Cross, Frequency::EveryBar), MINUTE, TRADES);
-        assert_eq!(fired.last(), Some(&(250_000, Fire::Stays(Side::Below))));
+        // Either way: up, (down and up again in the same minute skipped),
+        // then the drop in the fourth minute; staying below fires nothing.
+        assert_eq!(
+            run(rule(PriceCross::Cross, Frequency::EveryBar), MINUTE, TRADES),
+            [
+                (20_000, Fire::Crossed(Side::Above)),
+                (190_000, Fire::Crossed(Side::Below))
+            ]
+        );
     }
 
     #[test]

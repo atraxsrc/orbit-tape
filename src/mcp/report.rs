@@ -22,10 +22,11 @@ report.max_new_alerts times in this run. Take each one from a coin's alerts \
 list in roman_setups and pass its symbol, condition, price and message \
 exactly as given (do not shorten or reword the message), with exchange set to \
 the plan's universe exchange, channel to the plan's report.alert_channel, \
-frequency once and timeframe 1h. \
-Never create one that duplicates an active alert on the same symbol and \
-direction within 0.5% of the price, and never create spot alerts (the user \
-keeps those). Priority:
+frequency every_bar and timeframe 1h. \
+Never create one that duplicates a saved alert (active, paused or fired) on \
+the same symbol and direction within 0.5% of the price; create_alert also \
+refuses those and answers duplicate true, which counts as already set, not \
+as a new alert. Never create spot alerts (the user keeps those). Priority:
    a. The closest kind flip alert on BTC or ETH.
    b. Then the closest one or two kind watch alerts.
 4. Reply with the report, short and phone-readable, plain text, no tables:

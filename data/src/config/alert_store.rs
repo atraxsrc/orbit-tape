@@ -21,6 +21,8 @@ pub const ALERTS_PATH: &str = "alerts.json";
 pub const ENGINE_LOCK_PATH: &str = "alert-engine";
 /// At most this many alerts can be enabled at once.
 pub const MAX_ACTIVE: usize = 50;
+/// Price alerts closer than this (in % of the level) count as the same one.
+pub const DUPLICATE_PCT: f64 = 0.5;
 /// Used when the ntfy server is left empty.
 pub const DEFAULT_NTFY_SERVER: &str = "https://ntfy.sh";
 
@@ -174,8 +176,8 @@ impl Frequency {
 impl std::fmt::Display for Frequency {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Once => "Once",
-            Self::EveryBar => "Every bar",
+            Self::Once => "Once only",
+            Self::EveryBar => "Every time",
         })
     }
 }
@@ -290,6 +292,30 @@ impl AlertStore {
         Ok(())
     }
 
+    /// A saved price alert, whatever its state (active, paused or fired),
+    /// on the same pair and side within [`DUPLICATE_PCT`] of `alert`'s
+    /// level. A two-way cross matches either side. Indicator alerts never
+    /// match.
+    pub fn price_duplicate(&self, alert: &StoredAlert) -> Option<&StoredAlert> {
+        let AlertKind::Price { cross, level } = alert.kind else {
+            return None;
+        };
+        self.alerts.iter().find(|saved| {
+            let AlertKind::Price {
+                cross: saved_cross,
+                level: saved_level,
+            } = saved.kind
+            else {
+                return false;
+            };
+            saved.ticker == alert.ticker
+                && (saved_cross == cross
+                    || saved_cross == PriceCross::Cross
+                    || cross == PriceCross::Cross)
+                && (saved_level - level).abs() <= level.abs() * DUPLICATE_PCT / 100.0
+        })
+    }
+
     pub fn remove(&mut self, id: &str) -> Option<StoredAlert> {
         let index = self.alerts.iter().position(|alert| alert.id == id)?;
         Some(self.alerts.remove(index))
@@ -368,7 +394,7 @@ impl StoredAlert {
     pub fn summary(&self) -> String {
         let frequency = match self.frequency {
             Frequency::Once => "once",
-            Frequency::EveryBar => "every bar",
+            Frequency::EveryBar => "every time",
         };
         let channel = match self.channel {
             Channel::Desktop => "desktop",
@@ -452,6 +478,58 @@ mod tests {
         assert_eq!(first["ticker"], "OKXLinear:BTC-USDT-SWAP");
         assert_eq!(json["alerts"][1]["inputs"]["ctMode"], "true");
         assert_eq!(serde_json::from_value::<AlertStore>(json).unwrap(), store);
+    }
+
+    #[test]
+    fn a_price_alert_near_any_saved_one_is_a_duplicate() {
+        let mut store = AlertStore::default();
+        let mut fired = price_alert("a1");
+        fired.enabled = false;
+        fired.fired_at = Some(5);
+        store.add(fired).unwrap();
+        let with = |level: f64, cross: PriceCross| StoredAlert {
+            id: "new".to_owned(),
+            kind: AlertKind::Price { cross, level },
+            ..price_alert("new")
+        };
+
+        // Fired alerts still count; within 0.5% on the same side.
+        let near = with(62_300.0, PriceCross::Above);
+        assert_eq!(
+            store.price_duplicate(&near).map(|a| a.id.as_str()),
+            Some("a1")
+        );
+        assert!(
+            store
+                .price_duplicate(&with(62_400.0, PriceCross::Above))
+                .is_none()
+        );
+        // The other side is another alert; a two-way cross matches both.
+        assert!(
+            store
+                .price_duplicate(&with(62_000.0, PriceCross::Below))
+                .is_none()
+        );
+        assert!(
+            store
+                .price_duplicate(&with(62_000.0, PriceCross::Cross))
+                .is_some()
+        );
+        // Another pair or an indicator alert never matches.
+        let other = StoredAlert {
+            ticker: Ticker::new("ETH-USDT-SWAP", Exchange::OkexLinear),
+            ..with(62_000.0, PriceCross::Above)
+        };
+        assert!(store.price_duplicate(&other).is_none());
+        let indicator = StoredAlert {
+            kind: AlertKind::Indicator {
+                indicator: "roman.roman-setup".to_owned(),
+                plot: None,
+                inputs: BTreeMap::new(),
+            },
+            ..price_alert("new")
+        };
+        assert!(store.price_duplicate(&indicator).is_none());
     }
 
     #[test]

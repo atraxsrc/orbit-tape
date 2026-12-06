@@ -638,8 +638,6 @@ fn price_firing(
     let title = match fire {
         Fire::Crossed(Side::Above) => format!("crossed above {level}"),
         Fire::Crossed(Side::Below) => format!("crossed below {level}"),
-        Fire::Stays(Side::Above) => format!("still above {level}"),
-        Fire::Stays(Side::Below) => format!("still below {level}"),
     };
     let symbol = alert.symbol();
     let price = price_text(price, ticker_info);
