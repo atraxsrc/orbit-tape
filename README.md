@@ -272,8 +272,11 @@ override `ExecStart=` (an empty `ExecStart=` line first, then the new one).
 
 `orbit-tape mcp` lets Claude (or any MCP client) scan markets, read candles,
 run your indicators, read Key Levels and the alert history, and create and
-manage saved alerts. Public candles from Binance or OKX, no API keys, no
-orders; the only file it writes is `alerts.json`.
+manage saved alerts. It also gives an analyst's context: BTC's cycle next
+to the past ones (`btc_cycle`), any coin's market structure
+(`market_structure`), and a track record of the report's calls. Public
+candles from Binance or OKX, no API keys, no orders; the only files it
+writes are `alerts.json` and the track record, `journal.jsonl`.
 
 ```sh
 claude mcp add orbit-tape -- orbit-tape mcp
@@ -291,7 +294,8 @@ systemctl --user enable --now orbit-tape-watch.service
 Details: [Alerts while the app is closed](docs/mcp.md#alerts-while-the-app-is-closed).
 
 For a daily check of your own trading plan (a market snapshot, Roman setups
-near a level, a few alerts, spot accumulation), write a plan file from
+near a level with a context check, an analyst's read of BTC, a few alerts,
+spot accumulation), write a plan file from
 `docs/plan.example.toml` and run the `daily_report` prompt, or let
 `orbit-tape report` run it once a day through Claude Code (off by default;
 it uses the plan's `model`, `sonnet` unless you change it):
@@ -316,6 +320,7 @@ Everything lives in one folder, `~/.local/share/orbit-tape/`
 | Fired alerts (last 500) | `~/.local/share/orbit-tape/alert-history.json` |
 | Trading plan (daily routine) | `~/.config/orbit-tape/plan.toml` |
 | Daily reports | `~/.local/share/orbit-tape/reports/` |
+| Report track record | `~/.local/share/orbit-tape/journal.jsonl` |
 | Logs | `~/.local/share/orbit-tape/orbit-tape-current.log` |
 | Market data cache (Binance archives) | `~/.local/share/orbit-tape/market_data/` |
 | Proxy and server credentials | the system keyring (service `orbit-tape.proxy` / `orbit-tape.server`) |

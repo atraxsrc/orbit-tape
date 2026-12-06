@@ -8,10 +8,12 @@ the same exchange adapters and indicator engine the app uses.
 What it can and cannot do:
 
 - No API keys and no accounts: it only reads public candles from Binance or OKX
-  USDT perpetuals, and for `spot_status` OKX spot.
+  USDT perpetuals, and OKX spot for `spot_status`, `btc_cycle` and spot
+  `market_structure`.
 - No orders and no trading actions of any kind.
-- The only file it writes is your saved alerts, `alerts.json` (see
-  [Alerts](#alerts)). `scan` never creates `scan-symbols.txt`, and
+- The only files it writes are your saved alerts, `alerts.json` (see
+  [Alerts](#alerts)), and the report's track record, `journal.jsonl`
+  (`record_calls`, readable by you only). `scan` never creates `scan-symbols.txt`, and
   `alert_history` only reads the saved history.
 - No window. It does not talk to a running Orbit Tape; the app and
   `orbit-tape watch` pick up alert changes from the file.
@@ -86,6 +88,10 @@ a desktop theme role such as `theme.danger` (`theme.text@f0` with alpha).
 | `get_plan` | Your trading plan file (see [Daily routine](#daily-routine)), checked, with the per-coin Roman Setup inputs and leverage filled in. | none |
 | `market_snapshot` | Per coin of the plan's universe: close, day % and the 24h high and low (a rolling 24 hours of 1h bars), week % (against 7 days ago), RSI(14) 1D, 4H and 1W, daily ATR(14), the 1M high and low, the 3M low, SMA200 1D and 1W and price against them, and Roman Setup's 12H bias. `notes` says what was missing. | `coins`, `exchange` |
 | `roman_setups` | Roman Setup on every coin of the plan with its inputs, and the routine's rules applied: the primary bias-aligned level and its distance, entry, stop (beyond the area plus 0.3 daily ATR), T1 and T2 with R multiples, notional and margin per $10 risked. Each level is named (e.g. a bear-slot breaker is a broken bear order block, so it supports a long). Statuses `LIVE` (ranked: closest to the entry, then best R to T2, then higher max leverage), `RAN` (triggered, but price is at or past T1 or further past the entry than the stop distance), `WATCH`, `FLIP-WATCH`, `COUNTER-TREND`, and coins grouped by them; a setup whose stop is over the plan's maximum is skipped with the reason. Each coin's `alerts` holds ready `create_alert` arguments for its WATCH and FLIP-WATCH levels, with the full message (level, entry, stop, T1/T2, "Only enter after a 1H MSS"); when price is already inside the WATCH zone, that alert waits at the zone's near edge, so it fires when price leaves the zone and comes back. | `coins` |
+| `btc_cycle` | BTC's 4-year cycle: days since the 2024 halving and the all-time high, drawdown, the low since the high, weekly RSI(14), distance from the 200-week average and weeks closed under it, next to the 2013-2015, 2017-2018 and 2021-2022 cycles (halving to high, high to bottom, drawdown, weekly RSI and 200-week distance at the bottom), each at the same number of days after its high as today, and the bottom price and date this cycle would reach with each one's drawdown and timing. Past cycles come from a built-in weekly BTC/USD table (Bitstamp, rebuilt with `scripts/btc-history.py`), the current one from OKX BTC-USDT. | none |
+| `market_structure` | One coin's structure per timeframe, from candles and no indicator: swing highs and lows (HH, LH, HL, LL), trend (a close past the last swing overrides the swing read), the last break of structure, the range and where price sits in it, ATR and its percentile, stretch (RSI, distance from SMA20 and 5-bar move in ATRs), volume climaxes, RSI divergences, and support and resistance from clustered swings with touches. | `coin`, `market` (`perp` default or `spot`), `exchange`, `timeframes` (default `1w`, `1d`, `4h`; also `1h`) |
+| `record_calls` | Saves the report's calls to `journal.jsonl`: setups (direction, entry, stop, T1, T2, status) and reads (bias with the levels that would confirm the bull and bear case), with context tags. The same call within 20 hours is skipped. | `calls` |
+| `track_record` | Grades the saved calls against the 1h candles since: setups filled or not, then stopped, T1 or T2 (a bar reaching both counts as the stop), R result and best/worst excursion; reads by which confirm level traded first. A summary by direction, status and tag. | `days` (default 60), `coin` |
 | `spot_status` | The plan's spot accumulation on OKX spot: price against the reference price, the next level below, RSI 1D and 1W, against SMA200 1W, monthly buys done and next (skipped dates do not count), lump-sum parts left and how they are spread after the last date, and whether today is a SPOT ZONE, with the reasons. | `date` (default today) |
 
 Indicators are found by `.ind` path, ID (`roman.roman-setup`), short name
@@ -147,13 +153,19 @@ run the report in.
 
 **The prompt.** In Claude Code, `/mcp__orbit-tape__daily_report` runs it by
 hand. It calls `get_plan`, `market_snapshot`, `roman_setups` and
-`spot_status`, creates at most `max_new_alerts` alerts after checking
-`list_alerts` for duplicates (the nearest BTC or ETH bias-flip level first,
-then the nearest WATCH levels; never spot alerts), and replies with the
-report ending in your `footer`.
+`spot_status`, then `btc_cycle`, `market_structure` (BTC, and the coins of
+the first LIVE and nearest WATCH setups) and `track_record`; creates at most
+`max_new_alerts` alerts after checking `list_alerts` for duplicates (the
+nearest BTC or ETH bias-flip level first, then the nearest WATCH levels;
+never spot alerts); records its setups and its BTC read with
+`record_calls`; and replies with the report ending in your `footer`. The
+report has an ANALYST part (BTC's cycle position, structure, a bull and a
+bear case with their levels, the track record so far) and a Context line
+per setup (with or against the weekly trend, chasing an extended move or
+not). It is analysis, never an order.
 
 **Every day, unattended.** `orbit-tape report` runs the prompt once with
-`claude -p`, with only this program's MCP server and only the six tools the
+`claude -p`, with only this program's MCP server and only the ten tools the
 routine uses allowed (it can create alerts, not change, pause or delete them),
 saves the answer to `~/.local/share/orbit-tape/reports/YYYY-MM-DD.md`
 (readable by you only) and sends it to the desktop and/or ntfy (the plan's

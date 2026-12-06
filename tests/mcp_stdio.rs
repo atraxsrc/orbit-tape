@@ -82,6 +82,7 @@ fn mcp_server_lists_its_tools_over_stdio() {
         names,
         [
             "alert_history",
+            "btc_cycle",
             "check_indicator",
             "create_alert",
             "delete_alert",
@@ -91,13 +92,16 @@ fn mcp_server_lists_its_tools_over_stdio() {
             "list_alerts",
             "list_indicators",
             "market_snapshot",
+            "market_structure",
             "pause_alerts",
+            "record_calls",
             "resume_alerts",
             "roman_setups",
             "run_indicator",
             "scan",
             "spot_status",
             "test_indicator",
+            "track_record",
             "update_alert",
         ]
     );

@@ -1,9 +1,12 @@
 //! MCP tools for the daily routine: the user's plan, a market snapshot of
 //! the plan's universe, the Roman setups and the spot status built on it.
 
+pub(crate) mod cycle;
+pub(crate) mod journal;
 mod math;
 pub(crate) mod setups;
 pub(crate) mod spot;
+pub(crate) mod structure;
 
 use super::{
     DEFAULT_RUN_BARS, OrbitTapeMcp, Precision, Series, coin, exchange_id, indicator_config, number,
@@ -34,6 +37,17 @@ const H4_BARS: usize = 300;
 const WEEKLY_BARS: usize = 260;
 const HOURS_PER_DAY: usize = 24;
 const HOURS_PER_WEEK: usize = 168;
+/// The pair `btc_cycle` reads, and its weekly bars (200 for the average,
+/// the rest to settle the RSI).
+const CYCLE_PAIR: &str = "BTC-USDT";
+const CYCLE_WEEKLY_BARS: usize = 300;
+/// market_structure timeframes: swing width (bars each side) and bars read.
+const STRUCTURE_FRAMES: [(Timeframe, usize, usize); 4] = [
+    (Timeframe::W1, 2, 200),
+    (Timeframe::D1, 3, 300),
+    (Timeframe::H4, 3, 300),
+    (Timeframe::H1, 3, 300),
+];
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SpotParams {
@@ -45,6 +59,63 @@ pub struct SpotParams {
 pub struct SetupsParams {
     /// Coins, e.g. ["BTC", "ETH"]. Default: the plan's universe.
     pub coins: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CallInput {
+    /// setup (a trade idea with entry and stop) or read (a view of the
+    /// market with the levels that would confirm it).
+    pub kind: String,
+    /// The coin, e.g. "BTC".
+    pub coin: String,
+    /// perp (default) or spot.
+    pub market: Option<String>,
+    /// binance or okx, for perps. Default: the plan's exchange.
+    pub exchange: Option<String>,
+    /// long or short (setups); bullish, bearish or neutral (reads).
+    pub direction: String,
+    /// The setup's status, e.g. LIVE or WATCH.
+    pub status: Option<String>,
+    /// Price when the call was made. Default: the last closed 1h close.
+    pub price: Option<f64>,
+    pub entry: Option<f64>,
+    pub stop: Option<f64>,
+    pub t1: Option<f64>,
+    pub t2: Option<f64>,
+    /// Reads: the level whose break up confirms the bull case.
+    pub bull_level: Option<f64>,
+    /// Reads: the level whose break down confirms the bear case.
+    pub bear_level: Option<f64>,
+    /// Context labels to compare later, e.g. "with 1W trend",
+    /// "against 1W trend", "extended", "divergence".
+    pub tags: Option<Vec<String>>,
+    /// One short line: why.
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RecordParams {
+    pub calls: Vec<CallInput>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TrackParams {
+    /// Calls recorded in the last this many days. Default 60, at most 120.
+    pub days: Option<u32>,
+    /// Only this coin.
+    pub coin: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StructureParams {
+    /// The coin, e.g. "BTC" or "SOL".
+    pub coin: String,
+    /// perp (USDT perpetual, default) or spot (OKX <COIN>-USDT).
+    pub market: Option<String>,
+    /// binance or okx, for perps. Default: the plan's exchange.
+    pub exchange: Option<String>,
+    /// Timeframes from 1h, 4h, 1d, 1w. Default: ["1w", "1d", "4h"].
+    pub timeframes: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -93,6 +164,35 @@ impl OrbitTapeMcp {
     /// The installed Roman Setup, refused when it predates the x_* setup
     /// values the routine reads (an old copy in the user's folder would
     /// otherwise give every coin a zero bias).
+    /// The last `bars` closed 1h bars of a coin, as the journal grades them.
+    async fn hourly(
+        &self,
+        coin: &str,
+        spot: bool,
+        exchange: PerpExchange,
+        bars: usize,
+    ) -> Result<Vec<journal::Bar>, String> {
+        let series = if spot {
+            self.candles
+                .spot_candles(format!("{coin}-USDT"), Timeframe::H1, bars)
+                .await?
+        } else {
+            self.candles
+                .closed_candles(exchange, coin.to_owned(), Timeframe::H1, bars)
+                .await?
+        };
+        Ok(series
+            .klines
+            .iter()
+            .map(|kline| journal::Bar {
+                time: kline.time.as_u64() as i64,
+                high: kline.high.to_f64(),
+                low: kline.low.to_f64(),
+                close: kline.close.to_f64(),
+            })
+            .collect())
+    }
+
     pub(crate) fn roman(&self) -> Result<(String, CompiledIndicator), String> {
         let (path, roman) = self.indicator(Some(ROMAN))?;
         let missing: Vec<&str> = ROMAN_VALUES
@@ -329,6 +429,106 @@ fn rounded(value: &mut Json, precision: Precision) {
             }
         }
         Json::Array(items) => items.iter_mut().for_each(|item| rounded(item, precision)),
+        _ => {}
+    }
+}
+
+/// Rounds the structure output: prices to the tick, ratios to 2 decimals,
+/// times (Unix ms) to UTC text.
+fn structure_rounded(value: &mut Json, precision: Precision) {
+    match value {
+        Json::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                let key = key.as_str();
+                if matches!(key, "time" | "from_time" | "to_time" | "last_time") {
+                    if let Some(time) = value.as_i64() {
+                        *value = json!(utc(time));
+                    }
+                    continue;
+                }
+                let price = matches!(
+                    key,
+                    "price"
+                        | "level"
+                        | "high"
+                        | "low"
+                        | "close"
+                        | "atr"
+                        | "period_high"
+                        | "period_low"
+                );
+                let round = |value: &mut Json| {
+                    if let Some(number) = value.as_f64().filter(|_| value.is_f64()) {
+                        *value = json!(if price {
+                            precision.price(number)
+                        } else {
+                            round_decimals(number, 2)
+                        });
+                    }
+                };
+                match value {
+                    Json::Array(items) if items.iter().all(Json::is_number) => {
+                        items.iter_mut().for_each(round);
+                    }
+                    Json::Number(_) => round(value),
+                    _ => structure_rounded(value, precision),
+                }
+            }
+        }
+        Json::Array(items) => items
+            .iter_mut()
+            .for_each(|item| structure_rounded(item, precision)),
+        _ => {}
+    }
+}
+
+/// Rounds the track record: R and % to 2 decimals, times to UTC text.
+fn journal_rounded(value: &mut Json) {
+    match value {
+        Json::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                if key.ends_with("_ms") {
+                    if let Some(time) = value.as_i64() {
+                        *value = json!(utc(time));
+                    }
+                } else if let Some(number) = value.as_f64().filter(|_| value.is_f64()) {
+                    *value = json!(round_decimals(number, 2));
+                } else {
+                    journal_rounded(value);
+                }
+            }
+        }
+        Json::Array(items) => items.iter_mut().for_each(journal_rounded),
+        _ => {}
+    }
+}
+
+/// Rounds the cycle output: percentages and RSI to 1 decimal, prices to
+/// 2 (BTC only, so no tick size needed).
+fn cycle_rounded(value: &mut Json) {
+    match value {
+        Json::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                let decimals = if key.ends_with("_pct") || key.contains("rsi") {
+                    1
+                } else {
+                    2
+                };
+                let round = |value: &mut Json| {
+                    if let Some(number) = value.as_f64().filter(|_| value.is_f64()) {
+                        *value = json!(round_decimals(number, decimals));
+                    }
+                };
+                match value {
+                    Json::Array(items) if items.iter().all(Json::is_number) => {
+                        items.iter_mut().for_each(round);
+                    }
+                    Json::Number(_) => round(value),
+                    _ => cycle_rounded(value),
+                }
+            }
+        }
+        Json::Array(items) => items.iter_mut().for_each(cycle_rounded),
         _ => {}
     }
 }
@@ -669,6 +869,286 @@ impl OrbitTapeMcp {
         out["date"] = json!(today.to_string());
         out["as_of_bar_utc"] = json!(hours.klines.last().map(|k| utc(k.time.as_u64() as i64)));
         out["notes"] = json!(notes);
+        to_text(&out)
+    }
+
+    #[tool(
+        description = "BTC's 4-year cycle from closed candles: where the current cycle stands (days since the 2024-04-20 halving and since the all-time high, drawdown from the high, the lowest low since the high, weekly RSI(14), distance from the 200-week average, weeks closed under it) next to the completed cycles (2013-2015, 2017-2018, 2021-2022): halving to high and high to bottom in days, drawdown at the bottom, weekly RSI and 200-week distance at the bottom, the lowest weekly RSI, weeks closed under the average, and each one's values at the same number of days after its high as today (close vs the high, the low so far, whether its bottom was already in, how much further it fell and how many days later). if_this_cycle_matched gives the bottom price and date the current cycle would reach with that cycle's drawdown and timing; ranges sums them up. Past cycles come from a fixed Bitstamp BTC/USD weekly table, the current one from OKX BTC-USDT spot. History, not a forecast: three cycles are a small sample."
+    )]
+    pub async fn btc_cycle(&self) -> Result<String, String> {
+        let today = chrono::Utc::now().date_naive();
+        let halving = *cycle::halvings().last().ok_or("no halvings")?;
+        // Daily bars back to a week before the halving; weekly bars enough
+        // for the 200-week average and a settled RSI.
+        let daily = (today - halving).num_days().max(0) as usize + 8;
+        let candles = &self.candles;
+        let (days, weeks) = iced::futures::join!(
+            candles.spot_candles(CYCLE_PAIR.to_owned(), Timeframe::D1, daily),
+            candles.spot_candles(CYCLE_PAIR.to_owned(), Timeframe::W1, CYCLE_WEEKLY_BARS),
+        );
+        let (days, weeks) = (days?, weeks?);
+        let bars = |series: &Series| -> Vec<cycle::Bar> {
+            series
+                .klines
+                .iter()
+                .filter_map(|kline| {
+                    Some(cycle::Bar {
+                        date: chrono::DateTime::from_timestamp_millis(kline.time.as_u64() as i64)?
+                            .date_naive(),
+                        high: kline.high.to_f64(),
+                        low: kline.low.to_f64(),
+                        close: kline.close.to_f64(),
+                    })
+                })
+                .collect()
+        };
+        let week_bars = bars(&weeks);
+        let now = cycle::now(&bars(&days), &week_bars)?;
+        let history = cycle::history()?;
+        let mut past = cycle::past_cycles(&history);
+        cycle::compare(&mut past, &history, &now);
+        let mut notes = vec![
+            "Past cycles: Bitstamp BTC/USD daily candles, weekly UTC bars (built in). Now: OKX BTC-USDT spot. USD and USDT prices differ slightly.".to_owned(),
+            "Weekly RSI and the 200-week average use weekly closes; same_point values are the close of the week holding that date.".to_owned(),
+            "The table starts 2011-09, so the 2013-2015 cycle has no 200-week average at its bottom.".to_owned(),
+        ];
+        if week_bars.len() < cycle::SMA_LENGTH {
+            notes.push(format!("sma200_1w: only {} weekly bars", week_bars.len()));
+        }
+        let mut out = json!({
+            "pair": CYCLE_PAIR,
+            "as_of_day_utc": now.date.to_string(),
+            "now": now,
+            "past_cycles": past,
+            "ranges": cycle::ranges(&past),
+            "next_halving": cycle::NEXT_HALVING_ESTIMATE,
+            "notes": notes,
+        });
+        cycle_rounded(&mut out);
+        to_text(&out)
+    }
+
+    #[tool(
+        description = "Market structure of one coin (USDT perpetual on Binance or OKX, or OKX spot) on 1W, 1D and 4H (or the timeframes given), from closed candles, independent of any indicator: swing highs and lows (a bar above or below the 2 (1W) or 3 bars each side) labelled HH, LH, HL or LL; trend (up: higher high and higher low, down: lower high and lower low, range: mixed; a close beyond the last swing low or high overrides it, swing_trend keeps the swing-only read, which lags fast moves); the last break of structure (a close past the last confirmed swing high or low); the range between the last swing high and low and where price sits in it; ATR(14), ATR % and its percentile over 100 bars; stretch (RSI(14), distance from SMA20 in ATRs, 5-bar move in ATRs: large values mean a move that is already extended); volume climaxes in the last 30 bars (volume at least 2.5x the 20 bars before and a range of at least 1.5 ATR, with where the bar closed in its range: a long-wick down climax can mark capitulation); regular RSI divergences at the last two swing lows or highs; support and resistance from swings clustered within 0.5 ATR, nearest 3 each side, with touches. Numbers, not advice."
+    )]
+    pub async fn market_structure(
+        &self,
+        Parameters(params): Parameters<StructureParams>,
+    ) -> Result<String, String> {
+        let coin = super::symbol_coin(&params.coin)?;
+        let spot = match params.market.as_deref().map(str::trim) {
+            None | Some("perp") => false,
+            Some("spot") => true,
+            Some(other) => return Err(format!("market must be perp or spot, not '{other}'")),
+        };
+        let exchange = self.exchange(params.exchange.as_deref())?;
+        let timeframes: Vec<Timeframe> = match &params.timeframes {
+            None => vec![Timeframe::W1, Timeframe::D1, Timeframe::H4],
+            Some(list) => list
+                .iter()
+                .map(|text| {
+                    let timeframe = headless::parse_timeframe(text)?;
+                    STRUCTURE_FRAMES
+                        .iter()
+                        .any(|(tf, ..)| *tf == timeframe)
+                        .then_some(timeframe)
+                        .ok_or_else(|| format!("timeframe {text}: use 1h, 4h, 1d or 1w"))
+                })
+                .collect::<Result<_, _>>()?,
+        };
+        let candles = &self.candles;
+        let fetches = timeframes.iter().map(|&timeframe| {
+            let (_, width, bars) = STRUCTURE_FRAMES
+                .iter()
+                .copied()
+                .find(|(tf, ..)| *tf == timeframe)
+                .unwrap_or((timeframe, 3, 300));
+            let coin = coin.clone();
+            async move {
+                let series = if spot {
+                    candles
+                        .spot_candles(format!("{coin}-USDT"), timeframe, bars)
+                        .await
+                } else {
+                    candles
+                        .closed_candles(exchange, coin, timeframe, bars)
+                        .await
+                };
+                (timeframe, width, series)
+            }
+        });
+        let results = iced::futures::future::join_all(fetches).await;
+        let mut frames = serde_json::Map::new();
+        let mut trends = serde_json::Map::new();
+        let mut instrument = None;
+        for (timeframe, width, series) in results {
+            let key = timeframe.to_string();
+            let series = match series {
+                Ok(series) => series,
+                Err(error) => {
+                    frames.insert(key, json!({ "error": error }));
+                    continue;
+                }
+            };
+            let precision = Precision::of(&series.ticker_info);
+            instrument.get_or_insert_with(|| series.instrument.clone());
+            let bars: Vec<structure::Bar> = series
+                .klines
+                .iter()
+                .map(|kline| structure::Bar {
+                    time: kline.time.as_u64() as i64,
+                    open: kline.open.to_f64(),
+                    high: kline.high.to_f64(),
+                    low: kline.low.to_f64(),
+                    close: kline.close.to_f64(),
+                    volume: kline.volume.total().to_f64(),
+                })
+                .collect();
+            let Some(frame) = structure::analyze(&bars, width) else {
+                frames.insert(key, json!({ "error": "no candles" }));
+                continue;
+            };
+            trends.insert(key.clone(), json!(frame.trend));
+            let mut value = serde_json::to_value(&frame).map_err(|error| error.to_string())?;
+            structure_rounded(&mut value, precision);
+            frames.insert(key, value);
+        }
+        to_text(&json!({
+            "coin": coin,
+            "market": if spot { "spot" } else { "perp" },
+            "exchange": if spot { "okx" } else { exchange_id(exchange) },
+            "symbol": instrument,
+            "trends": trends,
+            "frames": frames,
+        }))
+    }
+
+    #[tool(
+        description = "Records the report's calls in the track record (journal.jsonl in the app's data folder) so track_record can grade them later: setups (direction long or short, entry, stop, T1, T2, status such as LIVE or WATCH) and reads of a market (bias bullish, bearish or neutral, with the bull_level and bear_level that would confirm each case). tags label the context to compare later (e.g. with 1W trend, against 1W trend, extended). The same call again within 20 hours (same coin, kind, direction and an entry within 0.5%) is not recorded twice and returns duplicate true. Writes only that file; places nothing."
+    )]
+    pub async fn record_calls(
+        &self,
+        Parameters(params): Parameters<RecordParams>,
+    ) -> Result<String, String> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut calls = Vec::new();
+        for input in params.calls {
+            let coin = super::symbol_coin(&input.coin)?;
+            let kind = match input.kind.trim() {
+                "setup" => journal::Kind::Setup,
+                "read" => journal::Kind::Read,
+                other => return Err(format!("kind must be setup or read, not '{other}'")),
+            };
+            let spot = match input.market.as_deref().map(str::trim) {
+                None | Some("perp") => false,
+                Some("spot") => true,
+                Some(other) => return Err(format!("market must be perp or spot, not '{other}'")),
+            };
+            let exchange = self.exchange(input.exchange.as_deref())?;
+            let price = match input.price {
+                Some(price) if price > 0.0 => price,
+                Some(price) => return Err(format!("{coin}: price {price} is not positive")),
+                None => self
+                    .hourly(&coin, spot, exchange, 2)
+                    .await?
+                    .last()
+                    .map(|bar| bar.close)
+                    .ok_or_else(|| format!("{coin}: no candles"))?,
+            };
+            calls.push(journal::Call {
+                id: uuid::Uuid::new_v4().simple().to_string()[..8].to_owned(),
+                recorded_ms: now,
+                kind,
+                coin,
+                market: if spot { "spot" } else { "perp" }.to_owned(),
+                exchange: if spot { "okx" } else { exchange_id(exchange) }.to_owned(),
+                direction: input.direction.trim().to_lowercase(),
+                status: input.status.map(|status| status.trim().to_uppercase()),
+                price,
+                entry: input.entry,
+                stop: input.stop,
+                t1: input.t1,
+                t2: input.t2,
+                bull_level: input.bull_level,
+                bear_level: input.bear_level,
+                tags: input.tags.unwrap_or_default(),
+                note: input.note.unwrap_or_default(),
+            });
+        }
+        let results = journal::record(&self.paths.journal, calls)?;
+        to_text(&json!({
+            "journal": self.paths.journal.display().to_string(),
+            "calls": results
+                .into_iter()
+                .map(|(id, duplicate)| json!({ "id": id, "duplicate": duplicate }))
+                .collect::<Vec<_>>(),
+        }))
+    }
+
+    #[tool(
+        description = "The track record: the calls record_calls saved in the last 60 days (or the days given), graded against the 1h candles since. Setups: filled when price traded through the entry; then the stop or a target, whichever came first (a bar that reaches both counts as the stop): outcome not filled, open, stopped, t1 or t2, with the R result (-1 when stopped; an open trade's R at the last close), the best and worst excursion in R, and hours. Reads: which confirm level traded first (bull or bear) and whether the bias was right so far. The summary has wins, losses, win rate, total and average R, by direction, by status and by tag, so you can see what worked for this user. Past results, not a promise."
+    )]
+    pub async fn track_record(
+        &self,
+        Parameters(params): Parameters<TrackParams>,
+    ) -> Result<String, String> {
+        let days = i64::from(params.days.unwrap_or(60).clamp(1, 120));
+        let now = chrono::Utc::now().timestamp_millis();
+        let since = now - days * 24 * 3_600_000;
+        let coin = params.coin.as_deref().map(super::symbol_coin).transpose()?;
+        let calls: Vec<journal::Call> = journal::read(&self.paths.journal)?
+            .into_iter()
+            .filter(|call| call.recorded_ms >= since)
+            .filter(|call| coin.as_ref().is_none_or(|coin| &call.coin == coin))
+            .collect();
+        let mut groups: BTreeMap<(String, String, String), Vec<&journal::Call>> = BTreeMap::new();
+        for call in &calls {
+            groups
+                .entry((
+                    call.market.clone(),
+                    call.exchange.clone(),
+                    call.coin.clone(),
+                ))
+                .or_default()
+                .push(call);
+        }
+        let mut graded = Vec::new();
+        let mut errors = Vec::new();
+        for ((market, exchange, coin), group) in groups {
+            let oldest = group
+                .iter()
+                .map(|call| call.recorded_ms)
+                .min()
+                .unwrap_or(now);
+            let hours = ((now - oldest) / 3_600_000).max(0) as usize + 2;
+            let spot = market == "spot";
+            let bars = match perp_exchange(&exchange) {
+                Ok(exchange) => self.hourly(&coin, spot, exchange, hours).await,
+                Err(error) => Err(error),
+            };
+            match bars {
+                Ok(bars) => {
+                    for call in group {
+                        let after: Vec<journal::Bar> = bars
+                            .iter()
+                            .filter(|bar| bar.time >= call.recorded_ms)
+                            .copied()
+                            .collect();
+                        graded.push(journal::grade(call, &after));
+                    }
+                }
+                Err(error) => errors.push(json!({ "coin": coin, "error": error })),
+            }
+        }
+        graded.sort_by_key(|call| std::cmp::Reverse(call.recorded_ms));
+        let summary = journal::summary(&graded);
+        let mut out = json!({
+            "days": days,
+            "summary": summary,
+            "calls": graded,
+            "errors": errors,
+        });
+        journal_rounded(&mut out);
         to_text(&out)
     }
 

@@ -66,6 +66,58 @@ pub fn sma(closes: &[f64], length: usize) -> Option<f64> {
     Some(closes[closes.len() - length..].iter().sum::<f64>() / length as f64)
 }
 
+/// `ta.rsi(close, length)` at every bar: the same values as [`rsi`] on each
+/// prefix, in one pass.
+pub fn rsi_series(closes: &[f64], length: usize) -> Vec<Option<f64>> {
+    let mut out = vec![None; closes.len()];
+    if length == 0 || closes.len() <= length {
+        return out;
+    }
+    let change = |index: usize| closes[index] - closes[index - 1];
+    let (mut gain, mut loss) = (0.0, 0.0);
+    for index in 1..=length {
+        gain += change(index).max(0.0);
+        loss += (-change(index)).max(0.0);
+    }
+    gain /= length as f64;
+    loss /= length as f64;
+    let value = |gain: f64, loss: f64| {
+        if loss == 0.0 {
+            100.0
+        } else if gain == 0.0 {
+            0.0
+        } else {
+            100.0 - 100.0 / (1.0 + gain / loss)
+        }
+    };
+    out[length] = Some(value(gain, loss));
+    for (index, slot) in out.iter_mut().enumerate().skip(length + 1) {
+        gain = (gain * (length - 1) as f64 + change(index).max(0.0)) / length as f64;
+        loss = (loss * (length - 1) as f64 + (-change(index)).max(0.0)) / length as f64;
+        *slot = Some(value(gain, loss));
+    }
+    out
+}
+
+/// `ta.sma(close, length)` at every bar.
+pub fn sma_series(closes: &[f64], length: usize) -> Vec<Option<f64>> {
+    let mut out = vec![None; closes.len()];
+    if length == 0 {
+        return out;
+    }
+    let mut sum = 0.0;
+    for (index, close) in closes.iter().enumerate() {
+        sum += close;
+        if index >= length {
+            sum -= closes[index - length];
+        }
+        if index + 1 >= length {
+            out[index] = Some(sum / length as f64);
+        }
+    }
+    out
+}
+
 /// Percent change from `from` to `to`.
 pub fn pct(from: f64, to: f64) -> Option<f64> {
     (from != 0.0 && from.is_finite() && to.is_finite()).then(|| (to - from) / from * 100.0)
@@ -105,6 +157,28 @@ mod tests {
         assert!(close(atr(&bars, 3), 3.0));
         assert!(close(atr(&bars, 2), (2.5 + 4.0) / 2.0));
         assert_eq!(atr(&bars, 4), None);
+    }
+
+    #[test]
+    fn series_match_the_single_values() {
+        let closes: Vec<f64> = (0..60)
+            .map(|i| 100.0 + (i as f64 * 0.7).sin() * 10.0 + i as f64 * 0.3)
+            .collect();
+        let rsis = rsi_series(&closes, 14);
+        let smas = sma_series(&closes, 20);
+        for end in 1..=closes.len() {
+            let (want_rsi, got_rsi) = (rsi(&closes[..end], 14), rsis[end - 1]);
+            assert_eq!(want_rsi.is_some(), got_rsi.is_some(), "rsi at {end}");
+            if let (Some(want), Some(got)) = (want_rsi, got_rsi) {
+                assert!((want - got).abs() < 1e-9, "rsi at {end}: {want} vs {got}");
+            }
+            let (want_sma, got_sma) = (sma(&closes[..end], 20), smas[end - 1]);
+            assert_eq!(want_sma.is_some(), got_sma.is_some(), "sma at {end}");
+            if let (Some(want), Some(got)) = (want_sma, got_sma) {
+                assert!((want - got).abs() < 1e-9, "sma at {end}");
+            }
+        }
+        assert!(rsi_series(&closes[..14], 14).iter().all(Option::is_none));
     }
 
     #[test]

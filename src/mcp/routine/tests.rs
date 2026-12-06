@@ -489,3 +489,83 @@ fn a_watch_alert_inside_the_zone_waits_at_the_near_edge() {
     assert_eq!(alerts[0]["price"], 102.0);
     assert!(!alerts[0]["message"].as_str().unwrap().contains("inside"));
 }
+
+#[test]
+fn calls_are_recorded_once_and_graded() {
+    let dir = crate::mcp::tests::temp_dir("journal");
+    let server = crate::mcp::tests::server_with(
+        std::sync::Arc::new(crate::mcp::tests::FixtureCandles),
+        crate::mcp::Paths {
+            journal: dir.join("journal.jsonl"),
+            ..crate::mcp::tests::paths()
+        },
+    );
+    let setup = serde_json::json!({
+        "kind": "setup", "coin": "BTC", "exchange": "binance", "direction": "long",
+        "status": "watch", "price": 62000.0, "entry": 61000.0, "stop": 60000.0,
+        "t1": 63000.0, "tags": ["with 1W trend"]
+    });
+    let read = serde_json::json!({
+        "kind": "read", "coin": "BTC", "exchange": "binance", "direction": "bearish",
+        "price": 62000.0, "bull_level": 65000.0, "bear_level": 58000.0, "note": "test"
+    });
+    let record = |calls: Json| {
+        parse(block_on(server.record_calls(Parameters(
+            serde_json::from_value(serde_json::json!({ "calls": calls })).unwrap(),
+        ))))
+    };
+    let first = record(serde_json::json!([setup, read]));
+    assert_eq!(first["calls"][0]["duplicate"], false);
+    assert_eq!(first["calls"][1]["duplicate"], false);
+    let again = record(serde_json::json!([setup]));
+    assert_eq!(again["calls"][0]["duplicate"], true);
+    assert_eq!(again["calls"][0]["id"], first["calls"][0]["id"]);
+
+    let mut wrong = setup.clone();
+    wrong["stop"] = serde_json::json!(62000.0);
+    let error = block_on(server.record_calls(Parameters(
+        serde_json::from_value(serde_json::json!({ "calls": [wrong] })).unwrap(),
+    )))
+    .unwrap_err();
+    assert!(error.contains("wrong side"), "{error}");
+
+    // The fixture candles are older than the calls: nothing filled yet.
+    let track = parse(block_on(server.track_record(Parameters(
+        serde_json::from_value(serde_json::json!({})).unwrap(),
+    ))));
+    assert_eq!(track["calls"].as_array().unwrap().len(), 2, "{track}");
+    let setup = track["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|call| call["kind"] == "setup")
+        .unwrap();
+    assert_eq!(setup["outcome"], "not filled");
+    assert_eq!(setup["status"], "WATCH");
+    assert_eq!(track["summary"]["setups"]["calls"], 1);
+    assert_eq!(track["summary"]["reads"], 1);
+}
+
+#[test]
+fn market_structure_reads_every_timeframe() {
+    let out = parse(block_on(
+        server().market_structure(Parameters(
+            serde_json::from_value(serde_json::json!({ "coin": "BTC", "exchange": "binance" }))
+                .unwrap(),
+        )),
+    ));
+    for timeframe in ["1w", "1d", "4h"] {
+        let frame = &out["frames"][timeframe];
+        assert!(frame.get("error").is_none(), "{timeframe}: {frame}");
+        assert!(frame["trend"].is_string(), "{timeframe}");
+        assert!(frame["time"].is_string(), "{timeframe}");
+    }
+    let error = block_on(
+        server().market_structure(Parameters(
+            serde_json::from_value(serde_json::json!({ "coin": "BTC", "timeframes": ["15m"] }))
+                .unwrap(),
+        )),
+    )
+    .unwrap_err();
+    assert!(error.contains("1h, 4h, 1d or 1w"), "{error}");
+}

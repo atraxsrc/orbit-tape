@@ -466,7 +466,7 @@ mod tests {
         assert!(args.contains(&"--strict-mcp-config".to_owned()));
         let at = args.iter().position(|a| a == "--allowedTools").unwrap();
         let allowed: Vec<&str> = args[at + 1].split(',').collect();
-        assert_eq!(allowed.len(), 6);
+        assert_eq!(allowed.len(), crate::mcp::report::REPORT_TOOLS.len());
         assert!(allowed.contains(&"mcp__orbit-tape__create_alert"));
         for refused in [
             "delete_alert",
