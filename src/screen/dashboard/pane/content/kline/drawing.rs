@@ -119,6 +119,9 @@ where
     .into()
 }
 
+/// Width of the price box in the line toolbar.
+const LINE_PRICE_WIDTH: f32 = 96.0;
+
 fn drawing_extend_checkbox<'a, Message>(
     checked: SharedValue<bool>,
     label: &'static str,
@@ -255,7 +258,7 @@ pub(super) struct DrawingState {
     pub(super) floating_toolbar: FloatingToolbarState,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Event {
     Tools(DrawingMessage),
     FloatingToolbar(FloatingToolbarEvent),
@@ -273,6 +276,7 @@ impl DrawingState {
                 | DrawingMessage::SetHorizontalLineRay(_)
                 | DrawingMessage::SetBoxExtendRight(_)
                 | DrawingMessage::SetSelectedAlert(_)
+                | DrawingMessage::MoveSelectedLine(_)
                 | DrawingMessage::DeleteSelectedDrawing
                 | DrawingMessage::DeleteDrawing(_)
                 | DrawingMessage::DeleteAllDrawings),
@@ -289,7 +293,9 @@ impl DrawingState {
                 | DrawingMessage::ClearSelection
                 | DrawingMessage::OpenDrawingToolbar(_)
                 | DrawingMessage::SelectBoxBorderStyle
-                | DrawingMessage::SelectBoxFillStyle),
+                | DrawingMessage::SelectBoxFillStyle
+                | DrawingMessage::EditLinePrice(_)
+                | DrawingMessage::SubmitLinePrice),
             ) => self.tools.update(message, settings),
             Event::FloatingToolbar(event) => {
                 self.floating_toolbar.update(event);
@@ -417,10 +423,16 @@ impl DrawingState {
         true
     }
 
-    pub(super) fn view<'a>(&'a self, theme_accents: ThemeAccents) -> iced::Element<'a, Event> {
+    /// `line_price`: the selected price line's level as text, for the
+    /// toolbar's price box (the chart knows the tick size).
+    pub(super) fn view<'a>(
+        &'a self,
+        theme_accents: ThemeAccents,
+        line_price: Option<String>,
+    ) -> iced::Element<'a, Event> {
         let floating_toolbar = iced::widget::responsive(move |overlay_size| {
             self.tools
-                .selected_toolbar_view(theme_accents, Event::Tools)
+                .selected_toolbar_view(theme_accents, line_price.as_deref(), Event::Tools)
                 .map(|controls| {
                     self.floating_toolbar
                         .content(controls, overlay_size, Event::FloatingToolbar)
@@ -637,7 +649,7 @@ enum DrawingObjectChange {
     BoxExtendRight(bool),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DrawingMessage {
     SelectTool(DrawingTool),
     ToggleMagnet,
@@ -656,6 +668,13 @@ pub enum DrawingMessage {
     SetBoxExtendRight(bool),
     /// Arm (true) or remove (false) the price alert on the selected lines.
     SetSelectedAlert(bool),
+    /// Text typed in the selected price line's price box.
+    EditLinePrice(String),
+    /// Enter in the price box: the chart turns the text into a level (it
+    /// knows the tick size) and sends `MoveSelectedLine`.
+    SubmitLinePrice,
+    /// Moves the selected price line to this level.
+    MoveSelectedLine(YUnit),
     DeleteSelectedDrawing,
     DeleteDrawing(DrawingId),
     DeleteAllDrawings,
@@ -719,6 +738,8 @@ pub struct DrawingTools {
     magnet_modifier_active: bool,
     box_style_target: BoxStyleTarget,
     measure: Option<DrawingMeasure>,
+    /// Text in the price box, for the line it was typed for.
+    price_draft: Option<(DrawingId, String)>,
 }
 
 impl Default for DrawingTools {
@@ -737,6 +758,7 @@ impl Default for DrawingTools {
             magnet_modifier_active: false,
             box_style_target: BoxStyleTarget::default(),
             measure: None,
+            price_draft: None,
         }
     }
 }
@@ -808,6 +830,7 @@ impl DrawingTools {
             magnet_modifier_active: false,
             box_style_target: BoxStyleTarget::default(),
             measure: None,
+            price_draft: None,
         }
     }
 
@@ -864,6 +887,27 @@ impl DrawingTools {
 
     fn accepts_anchor(&self, anchor: DrawingAnchor) -> bool {
         anchor.x.is_valid() && anchor.x.is_time() != self.tick_mode
+    }
+
+    /// The one selected, unlocked horizontal line on the price panel: the
+    /// line the price box edits.
+    pub(super) fn selected_price_line(&self) -> Option<&DrawingEntity> {
+        let [id] = self.selected_drawings.as_slice() else {
+            return None;
+        };
+        self.drawings
+            .iter()
+            .find(|drawing| drawing.id == *id)
+            .filter(|drawing| !drawing.locked && drawing.supports_price_alert())
+    }
+
+    /// The price box text typed for the selected line, if any.
+    pub(super) fn price_draft(&self) -> Option<&str> {
+        let line = self.selected_price_line()?;
+        self.price_draft
+            .as_ref()
+            .filter(|(id, _)| *id == line.id)
+            .map(|(_, text)| text.as_str())
     }
 
     fn selected_editable_indices(&self) -> Vec<usize> {
@@ -1108,6 +1152,27 @@ impl DrawingTools {
                     DrawingUpdate::None
                 }
             }
+            DrawingMessage::EditLinePrice(text) => match self.selected_price_line() {
+                Some(line) => {
+                    self.price_draft = Some((line.id, text));
+                    DrawingUpdate::StateOnly
+                }
+                None => DrawingUpdate::None,
+            },
+            // The chart handles it; here it only drops the draft.
+            DrawingMessage::SubmitLinePrice => {
+                self.price_draft = None;
+                DrawingUpdate::StateOnly
+            }
+            DrawingMessage::MoveSelectedLine(y) => {
+                self.price_draft = None;
+                match self.selected_price_line().map(|line| line.id) {
+                    Some(id) if self.update_alert_line(id, Some(y), None) => {
+                        DrawingUpdate::AtomicEdit
+                    }
+                    _ => DrawingUpdate::StateOnly,
+                }
+            }
             DrawingMessage::DeleteSelectedDrawing => {
                 if self.remove_selected_drawing() {
                     DrawingUpdate::AtomicEdit
@@ -1151,13 +1216,14 @@ impl DrawingTools {
     fn selected_toolbar_view<'a, Message>(
         &'a self,
         theme_accents: ThemeAccents,
+        line_price: Option<&str>,
         on_sidebar_message: fn(DrawingMessage) -> Message,
     ) -> Option<Element<'a, Message>>
     where
         Message: Clone + 'a + 'static,
     {
         self.selection_summary().map(|selection| {
-            self.view_selected_toolbar(theme_accents, selection, on_sidebar_message)
+            self.view_selected_toolbar(theme_accents, selection, line_price, on_sidebar_message)
                 .into()
         })
     }
@@ -1166,6 +1232,7 @@ impl DrawingTools {
         &'a self,
         theme_accents: ThemeAccents,
         selection: DrawingSelectionSummary<'a>,
+        line_price: Option<&str>,
         on_sidebar_message: fn(DrawingMessage) -> Message,
     ) -> iced::widget::Container<'a, Message>
     where
@@ -1252,6 +1319,22 @@ impl DrawingTools {
                         "Alert",
                         DrawingMessage::SetSelectedAlert,
                         on_sidebar_message,
+                    ));
+                }
+                // One price line selected: type its exact level, Enter moves it.
+                if let (Some(_), Some(price)) = (self.selected_price_line(), line_price) {
+                    let value = self.price_draft().unwrap_or(price);
+                    controls = controls.push(tooltip(
+                        iced::widget::text_input("Price", value)
+                            .on_input(move |text| {
+                                on_sidebar_message(DrawingMessage::EditLinePrice(text))
+                            })
+                            .on_submit(on_sidebar_message(DrawingMessage::SubmitLinePrice))
+                            .size(13)
+                            .padding([2, 6])
+                            .width(LINE_PRICE_WIDTH),
+                        Some("Type a price and press Enter to move the line"),
+                        TooltipPosition::Top,
                     ));
                 }
             }
@@ -2611,6 +2694,64 @@ mod price_alert_tests {
             .iter()
             .map(|drawing| drawing.id)
             .collect()
+    }
+
+    fn level(state: &DrawingState, id: DrawingId) -> YUnit {
+        match state
+            .tools
+            .active_drawings()
+            .iter()
+            .find(|d| d.id == id)
+            .unwrap()
+            .object
+        {
+            DrawingObject::HorizontalLine { y_unit, .. } => y_unit,
+            _ => panic!("not a horizontal line"),
+        }
+    }
+
+    #[test]
+    fn the_price_box_moves_the_selected_line_and_undo_restores_it() {
+        let mut state = DrawingState::default();
+        let mut settings = DrawingSettings::default();
+        let (alert, plain) = alert_and_plain_line(&mut state);
+
+        // Two lines selected: no price box.
+        state.tools.select_drawings(vec![alert, plain]);
+        assert!(state.tools.selected_price_line().is_none());
+        let update = state.update(
+            Event::Tools(DrawingMessage::EditLinePrice("1234".to_owned())),
+            &mut settings,
+        );
+        assert!(matches!(update, DrawingUpdate::None), "{update:?}");
+
+        state.tools.select_drawings(vec![alert]);
+        state.update(
+            Event::Tools(DrawingMessage::EditLinePrice("1234".to_owned())),
+            &mut settings,
+        );
+        assert_eq!(state.tools.price_draft(), Some("1234"));
+        // The draft belongs to that line only.
+        state.tools.select_drawings(vec![plain]);
+        assert_eq!(state.tools.price_draft(), None);
+
+        state.tools.select_drawings(vec![alert]);
+        let update = state.update(
+            Event::Tools(DrawingMessage::MoveSelectedLine(YUnit(1234))),
+            &mut settings,
+        );
+        assert!(matches!(update, DrawingUpdate::AtomicEdit), "{update:?}");
+        assert_eq!(level(&state, alert), YUnit(1234));
+        assert_eq!(state.tools.price_draft(), None);
+        // The alert stays armed on its new level.
+        assert!(
+            state.tools.active_drawings()[0]
+                .armed_alert_level()
+                .is_some()
+        );
+
+        assert!(state.undo());
+        assert_eq!(level(&state, alert), YUnit(1000));
     }
 
     #[test]

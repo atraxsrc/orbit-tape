@@ -308,6 +308,16 @@ impl KlineChart {
                 return action;
             }
             Message::Drawing(message) => {
+                // Enter in the line's price box: the typed level, on the tick.
+                let message = match message {
+                    drawing::Event::Tools(DrawingMessage::SubmitLinePrice) => {
+                        match self.typed_line_level() {
+                            Some(y) => drawing::Event::Tools(DrawingMessage::MoveSelectedLine(y)),
+                            None => message,
+                        }
+                    }
+                    message => message,
+                };
                 let update = self.drawings.update(message, &mut chart_settings.drawing);
                 self.apply_drawing_update(update);
             }
@@ -651,7 +661,11 @@ impl KlineChart {
                 .width(iced::Length::Fill)
                 .height(iced::Length::Fill)
                 .push(chart)
-                .push(self.drawings.view(theme_accents).map(Message::Drawing));
+                .push(
+                    self.drawings
+                        .view(theme_accents, self.selected_line_price())
+                        .map(Message::Drawing),
+                );
             let chart_stack = if let Some(menu) = &self.context_menu {
                 chart_stack.push(menu.view().map(Message::ContextMenu))
             } else {
@@ -924,6 +938,25 @@ impl KlineChart {
     }
 
     /// The right-click menu for a click at `position`, if it has any entry.
+    /// The selected price line's level as text, to the tick.
+    fn selected_line_price(&self) -> Option<String> {
+        let line = self.drawings.tools.selected_price_line()?;
+        let data::chart::kline::DrawingObject::HorizontalLine { y_unit, .. } = line.object else {
+            return None;
+        };
+        let ticker = self.data.base_ticker();
+        let level = alert_sync::level_of(y_unit, ticker);
+        Some(exchange::unit::price::Price::from_f64(level).to_string(ticker.min_ticksize))
+    }
+
+    /// The price typed in the line's price box, on the tick, when it is a
+    /// positive number (thousands separators and spaces are ignored).
+    fn typed_line_level(&self) -> Option<data::chart::kline::YUnit> {
+        let text = self.drawings.tools.price_draft()?;
+        let level = parse_price(text)?;
+        Some(alert_sync::y_unit_of(level, self.data.base_ticker()))
+    }
+
     fn context_menu_at(
         &self,
         position: iced::Point,
@@ -2344,5 +2377,34 @@ impl ChartCommand {
 
     fn indicator_style(command: IndicatorStyleCommand) -> Self {
         Self::Indicator(IndicatorCommand::StyleChanged(command))
+    }
+}
+
+/// A price typed by hand: "48,400", "48 400" or "48400.5". None unless it
+/// is a positive, finite number.
+fn parse_price(text: &str) -> Option<f64> {
+    let cleaned: String = text
+        .chars()
+        .filter(|c| !matches!(c, ',' | ' ' | '_' | '\'' | '$'))
+        .collect();
+    cleaned
+        .parse::<f64>()
+        .ok()
+        .filter(|price| price.is_finite() && *price > 0.0)
+}
+
+#[cfg(test)]
+mod price_box_tests {
+    use super::parse_price;
+
+    #[test]
+    fn typed_prices_parse_with_separators() {
+        assert_eq!(parse_price("48,400"), Some(48_400.0));
+        assert_eq!(parse_price(" 48 400.5 "), Some(48_400.5));
+        assert_eq!(parse_price("$0.0000325"), Some(0.0000325));
+        assert_eq!(parse_price("abc"), None);
+        assert_eq!(parse_price("-5"), None);
+        assert_eq!(parse_price("0"), None);
+        assert_eq!(parse_price(""), None);
     }
 }
