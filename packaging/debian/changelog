@@ -1,3 +1,13 @@
+orbit-tape (0.13.8-1) unstable; urgency=medium
+
+  * Security: dependency update that clears every RustSec advisory
+    reported by cargo audit, among them rustls 0.23.46 (a key exchange
+    downgrade and TLS secrets in Debug output) and zip 9 (the archive
+    extraction advisories; the app only reads Binance trade archives).
+  * Desktop notifications now go through notify-rust 4.19 on zbus 6.
+
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Sun, 06 Dec 2026 19:30:00 +0100
+
 orbit-tape (0.13.7-1) unstable; urgency=medium
 
   * Price alerts drawn on the chart start as "Every time" (each cross, at
