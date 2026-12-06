@@ -224,6 +224,7 @@ fn string_to_timeframe(interval: &str) -> Option<Timeframe> {
         "Min60" => Some(Timeframe::H1),
         "Hour4" => Some(Timeframe::H4),
         "Day1" => Some(Timeframe::D1),
+        "Week1" => Some(Timeframe::W1),
         _ => None,
     }
 }
@@ -837,4 +838,22 @@ pub fn connect_kline_stream(
     };
 
     WsSession::new(stream_scope).run(adapter)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::string_to_timeframe;
+    use crate::{Timeframe, adapter::MarketKind};
+
+    #[test]
+    fn every_futures_kline_interval_maps_back() {
+        for timeframe in Timeframe::KLINE {
+            if let Some(interval) =
+                super::convert_to_mexc_timeframe(timeframe, MarketKind::LinearPerps)
+            {
+                assert_eq!(string_to_timeframe(interval), Some(timeframe), "{interval}");
+            }
+        }
+        assert_eq!(string_to_timeframe("Week1"), Some(Timeframe::W1));
+    }
 }

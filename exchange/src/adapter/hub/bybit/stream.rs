@@ -515,13 +515,9 @@ fn string_to_timeframe(interval: &str) -> Option<Timeframe> {
     Timeframe::KLINE
         .iter()
         .find(|&tf| {
-            tf.to_minutes().to_string() == interval || {
-                if tf == &Timeframe::D1 {
-                    interval == "D"
-                } else {
-                    false
-                }
-            }
+            tf.to_minutes().to_string() == interval
+                || (tf == &Timeframe::D1 && interval == "D")
+                || (tf == &Timeframe::W1 && interval == "W")
         })
         .copied()
 }
@@ -618,10 +614,10 @@ pub fn connect_kline_stream(
         .iter()
         .map(|(ticker_info, timeframe)| {
             let ticker = ticker_info.ticker;
-            let timeframe_str = if Timeframe::D1 == *timeframe {
-                "D".to_string()
-            } else {
-                timeframe.to_minutes().to_string()
+            let timeframe_str = match timeframe {
+                Timeframe::D1 => "D".to_string(),
+                Timeframe::W1 => "W".to_string(),
+                _ => timeframe.to_minutes().to_string(),
             };
             format!(
                 "kline.{timeframe_str}.{}",
@@ -659,4 +655,19 @@ pub fn connect_kline_stream(
     };
 
     WsSession::new(stream_scope).run(adapter)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::string_to_timeframe;
+    use crate::Timeframe;
+
+    #[test]
+    fn kline_intervals_map_back_to_timeframes() {
+        assert_eq!(string_to_timeframe("1"), Some(Timeframe::M1));
+        assert_eq!(string_to_timeframe("720"), Some(Timeframe::H12));
+        assert_eq!(string_to_timeframe("D"), Some(Timeframe::D1));
+        assert_eq!(string_to_timeframe("W"), Some(Timeframe::W1));
+        assert_eq!(string_to_timeframe("M"), None);
+    }
 }
