@@ -2,9 +2,10 @@
 //! assistant (Claude Code, the Claude desktop app, any MCP client) can scan
 //! markets, read candles, run indicators and manage saved alerts.
 //!
-//! No API keys and no orders. The only file it writes is the saved alerts
+//! No API keys and no orders. The only files it writes are the saved alerts
 //! (`alerts.json`, see `mcp/alerts.rs`), which the app or `orbit-tape watch`
-//! runs. It opens no window. Candles come from Binance or OKX USDT
+//! runs, and the report's track record (`journal.jsonl`, see
+//! `mcp/routine/journal.rs`). It opens no window. Candles come from Binance or OKX USDT
 //! perpetuals through the same adapters as the app and `orbit-tape scan`.
 //! Logs go to stderr; stdout carries the protocol.
 
@@ -348,6 +349,8 @@ pub struct Paths {
     pub engine_lock: PathBuf,
     /// The user's trading plan (read only).
     pub plan: PathBuf,
+    /// The report's recorded calls (`record_calls`), one JSON line each.
+    pub journal: PathBuf,
 }
 
 impl Paths {
@@ -359,6 +362,7 @@ impl Paths {
             alerts: data::config::alert_store::AlertStore::path(),
             engine_lock: data::config::alert_store::AlertStore::engine_lock_path(),
             plan: data::config::plan::path(),
+            journal: data::data_path(Some(routine::journal::JOURNAL_FILE)),
         }
     }
 }
@@ -929,7 +933,10 @@ impl ServerHandler for OrbitTapeMcp {
                  watch runs and sends to the desktop or the user's phone (ntfy). For the \
                  daily routine: get_plan reads the user's plan, market_snapshot, roman_setups \
                  and spot_status apply it, and the daily_report prompt runs the whole \
-                 routine. Nothing here places orders or is financial advice.",
+                 routine. For an analyst's read: btc_cycle puts BTC's cycle next to the past \
+                 ones, market_structure gives any coin's swings, trend, levels, stretch, \
+                 volume climaxes and divergences, and record_calls / track_record keep and \
+                 grade the report's calls. Nothing here places orders or is financial advice.",
         )
     }
 }
@@ -1700,6 +1707,7 @@ mod tests {
             alerts: repo("target/no-such-alerts.json"),
             engine_lock: repo("target/no-such-alert-engine"),
             plan: repo("docs/plan.example.toml"),
+            journal: repo("target/no-such-journal.jsonl"),
         }
     }
 

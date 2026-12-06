@@ -47,17 +47,18 @@ units and stay off until you enable them.
 
 - **`orbit-tape mcp`** speaks MCP over stdin and stdout only, to the client
   that started it. It reads public candles, your indicators and your plan,
-  and the only file it writes is `alerts.json`. It cannot place orders and
+  and the only files it writes are `alerts.json` and the report's track
+  record, `journal.jsonl`. It cannot place orders and
   holds no exchange keys. A client that can call it can create, change,
   pause and delete your saved alerts, so add it only to clients you trust.
 - **`orbit-tape report`** runs the `claude` CLI with this program's MCP
-  server alone (`--strict-mcp-config`) and only the six tools the routine
+  server alone (`--strict-mcp-config`) and only the ten tools the routine
   needs allowed: it can read and create alerts, not change, pause or delete
-  them. It runs from the reports folder, so no project's `CLAUDE.md` or
+  them, and add its calls to the track record. It runs from the reports folder, so no project's `CLAUDE.md` or
   settings apply.
 - **Files:** `alerts.json` (which holds the ntfy topic and maybe a server
-  address with a password) and the saved reports are written readable by
-  you only (mode 0600).
+  address with a password), the saved reports and the track record
+  (`journal.jsonl`) are written readable by you only (mode 0600).
 - **ntfy topics** work like a shared password: anyone who knows the topic
   can read its messages and send to it. Use a long, random topic, or your
   own ntfy server with access control.
