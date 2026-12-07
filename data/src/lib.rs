@@ -49,6 +49,34 @@ pub fn app_running_path() -> PathBuf {
     data_path(Some(APP_RUNNING_PATH))
 }
 
+/// The panel tray icon's "Close Orbit Tape" writes this file; the app checks
+/// for it and closes the way its window's close button does.
+pub const APP_CLOSE_REQUEST_PATH: &str = "app-close-request";
+
+pub fn app_close_request_path() -> PathBuf {
+    data_path(Some(APP_CLOSE_REQUEST_PATH))
+}
+
+/// Asks the running app to close.
+pub fn request_app_close() -> std::io::Result<()> {
+    std::fs::write(app_close_request_path(), b"close\n")
+}
+
+/// Whether a close request was written at or after `since` (when the app
+/// started, so an old request does not close a new app). Takes the request
+/// away when there is one.
+pub fn take_app_close_request(since: std::time::SystemTime) -> bool {
+    take_close_request_at(&app_close_request_path(), since)
+}
+
+fn take_close_request_at(path: &std::path::Path, since: std::time::SystemTime) -> bool {
+    let Ok(modified) = std::fs::metadata(path).and_then(|meta| meta.modified()) else {
+        return false;
+    };
+    let _ = std::fs::remove_file(path);
+    modified >= since
+}
+
 #[derive(Debug, Clone)]
 pub enum PaneSettingsSnapshot {
     Heatmap(chart::heatmap::SettingsSnapshot),
@@ -287,4 +315,33 @@ pub fn cleanup_old_market_data() -> usize {
 
     info!("File cleanup completed. Deleted {} files", total_deleted);
     total_deleted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn close_request_counts_only_when_newer_and_is_taken_away() {
+        let dir = std::env::temp_dir().join(format!("orbit-tape-close-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(APP_CLOSE_REQUEST_PATH);
+        let long_ago = SystemTime::UNIX_EPOCH;
+        let later = SystemTime::now() + Duration::from_secs(3600);
+
+        assert!(!take_close_request_at(&path, long_ago));
+
+        std::fs::write(&path, "close\n").unwrap();
+        assert!(take_close_request_at(&path, long_ago));
+        assert!(!path.exists());
+
+        // Written before the app started: ignored, and cleared.
+        std::fs::write(&path, "close\n").unwrap();
+        assert!(!take_close_request_at(&path, later));
+        assert!(!path.exists());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
