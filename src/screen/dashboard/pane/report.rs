@@ -50,9 +50,17 @@ impl ViewState {
                 *self = ViewState::default();
                 Some(Action::Delete(date))
             }
-            Message::Link(url) => Some(Action::OpenUrl(url)),
+            // Reports are model-written text: only web links open.
+            Message::Link(url) => is_web_link(&url).then_some(Action::OpenUrl(url)),
         }
     }
+}
+
+/// Whether `url` is an http or https link (any other scheme, such as file:,
+/// smb: or an app handler, is not opened from a report).
+fn is_web_link(url: &str) -> bool {
+    let url = url.trim().to_ascii_lowercase();
+    url.starts_with("https://") || url.starts_with("http://")
 }
 
 #[derive(Debug, Clone)]
@@ -186,6 +194,27 @@ mod tests {
             Some(Action::Delete(date(6)))
         );
         assert_eq!(state, ViewState::default());
+    }
+
+    #[test]
+    fn only_web_links_open() {
+        let mut state = ViewState::default();
+        for url in ["https://www.okx.com", "HTTP://example.org/x"] {
+            assert_eq!(
+                state.update(Message::Link(url.to_owned())),
+                Some(Action::OpenUrl(url.to_owned()))
+            );
+        }
+        for url in [
+            "file:///etc/passwd",
+            "smb://host/share",
+            "javascript:alert(1)",
+            "steam://run/1",
+            "/home/user/x.sh",
+            "",
+        ] {
+            assert_eq!(state.update(Message::Link(url.to_owned())), None, "{url}");
+        }
     }
 
     #[test]
