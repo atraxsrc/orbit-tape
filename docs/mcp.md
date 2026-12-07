@@ -170,6 +170,8 @@ routine uses allowed (it can create alerts, not change, pause or delete them),
 saves the answer to `~/.local/share/orbit-tape/reports/YYYY-MM-DD.md`
 (readable by you only) and sends it to the desktop and/or ntfy (the plan's
 `alert_channel`, or `--channel`). A failed run is sent too, with the reason.
+In the app, the sidebar's paper icon lists the saved reports and opens them
+in a Daily Report pane.
 Each run uses the Claude plan or API key `claude` is logged in with, and the
 plan's `model` (default `sonnet`, cheaper than the default model; `--model`
 overrides it for one run). The timer is off until you turn it on:

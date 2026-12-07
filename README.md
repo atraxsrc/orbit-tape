@@ -304,6 +304,11 @@ it uses the plan's `model`, `sonnet` unless you change it):
 systemctl --user enable --now orbit-tape-report.timer
 ```
 
+Saved reports show up in the app: the paper icon in the sidebar lists them
+(a badge counts new ones), and a click opens one in a Daily Report pane,
+formatted, with older/newer, "Open in editor" and delete. A Daily Report
+pane can also be picked like any other view.
+
 Details: [Daily routine](docs/mcp.md#daily-routine).
 
 ## Where files are stored

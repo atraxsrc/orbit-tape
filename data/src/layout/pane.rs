@@ -65,6 +65,12 @@ pub enum Pane {
         #[serde(deserialize_with = "ok_or_default", default)]
         link_group: Option<LinkGroup>,
     },
+    /// A saved daily report (`crate::reports`). It opens on the newest
+    /// report; versions without this variant read it as a Starter pane.
+    Report {
+        #[serde(deserialize_with = "ok_or_default", default)]
+        link_group: Option<LinkGroup>,
+    },
 }
 
 impl Default for Pane {
@@ -164,16 +170,18 @@ pub enum ContentKind {
     TimeAndSales,
     Ladder,
     Watchlist,
+    Report,
 }
 
 impl ContentKind {
-    pub const ALL: [ContentKind; 6] = [
+    pub const ALL: [ContentKind; 7] = [
         ContentKind::Starter,
         ContentKind::ShaderHeatmap,
         ContentKind::CandlestickChart,
         ContentKind::TimeAndSales,
         ContentKind::Ladder,
         ContentKind::Watchlist,
+        ContentKind::Report,
     ];
 }
 
@@ -186,6 +194,7 @@ impl std::fmt::Display for ContentKind {
             ContentKind::TimeAndSales => "Time&Sales",
             ContentKind::Ladder => "DOM/Ladder",
             ContentKind::Watchlist => "Watchlist",
+            ContentKind::Report => "Daily Report",
         };
         write!(f, "{s}")
     }
@@ -235,7 +244,10 @@ impl PaneSetup {
                         Basis::default_kline_time(Some(base_ticker), Timeframe::M5)
                     }))
                 }
-                ContentKind::Starter | ContentKind::TimeAndSales | ContentKind::Watchlist => None,
+                ContentKind::Starter
+                | ContentKind::TimeAndSales
+                | ContentKind::Watchlist
+                | ContentKind::Report => None,
             };
 
         let tick_multiplier = match content_kind {
@@ -254,7 +266,8 @@ impl PaneSetup {
             ContentKind::CandlestickChart
             | ContentKind::TimeAndSales
             | ContentKind::Starter
-            | ContentKind::Watchlist => current_tick_multiplier,
+            | ContentKind::Watchlist
+            | ContentKind::Report => current_tick_multiplier,
         };
 
         let price_step = match tick_multiplier {

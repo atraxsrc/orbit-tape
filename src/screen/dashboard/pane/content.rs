@@ -47,6 +47,9 @@ pub enum Content {
     /// The watchlist; the list is the sidebar's, this is the pane's own
     /// edit mode and search.
     Watchlist(crate::screen::sidebar::watchlist::ViewState),
+    /// A saved daily report; the reports are the app's, this is which one
+    /// the pane shows.
+    Report(super::report::ViewState),
 }
 
 impl Content {
@@ -128,6 +131,7 @@ impl Content {
             ContentKind::TimeAndSales => Content::TimeAndSales(None),
             ContentKind::Ladder => Content::Ladder(None),
             ContentKind::Watchlist => Content::Watchlist(Default::default()),
+            ContentKind::Report => Content::Report(Default::default()),
         }
     }
 
@@ -200,7 +204,7 @@ impl Content {
             Content::Kline { chart, .. } => Some(chart.as_ref()?.last_maintenance_at()),
             Content::TimeAndSales(panel) => Some(panel.as_ref()?.last_update()),
             Content::Ladder(panel) => Some(panel.as_ref()?.last_update()),
-            Content::Starter | Content::Watchlist(_) => None,
+            Content::Starter | Content::Watchlist(_) | Content::Report(_) => None,
             Content::ShaderHeatmap(HeatmapContent::Active(chart)) => chart.last_tick,
             Content::ShaderHeatmap(HeatmapContent::Parked(_)) => None,
         }
@@ -210,13 +214,16 @@ impl Content {
         match self {
             Content::Kline { .. } => Some(250),
             Content::Ladder(_) | Content::TimeAndSales(_) => Some(100),
-            Content::ShaderHeatmap(_) | Content::Starter | Content::Watchlist(_) => None,
+            Content::ShaderHeatmap(_)
+            | Content::Starter
+            | Content::Watchlist(_)
+            | Content::Report(_) => None,
         }
     }
 
     pub(super) fn invalidate(&mut self, now: Instant) -> Option<ChartAction> {
         match self {
-            Content::Starter | Content::Watchlist(_) => None,
+            Content::Starter | Content::Watchlist(_) | Content::Report(_) => None,
             Content::Kline { chart, .. } => {
                 chart.as_mut().and_then(|chart| chart.invalidate(Some(now)))
             }
@@ -502,6 +509,12 @@ impl Content {
         }
     }
 
+    /// Watchlist and report panes show no ticker of their own: link
+    /// groups and ticker clicks pass them by.
+    pub fn is_tickerless(&self) -> bool {
+        matches!(self, Content::Watchlist(_) | Content::Report(_))
+    }
+
     pub fn kind(&self) -> ContentKind {
         match self {
             Content::Kline { .. } => ContentKind::CandlestickChart,
@@ -510,6 +523,7 @@ impl Content {
             Content::Starter => ContentKind::Starter,
             Content::ShaderHeatmap(_) => ContentKind::ShaderHeatmap,
             Content::Watchlist(_) => ContentKind::Watchlist,
+            Content::Report(_) => ContentKind::Report,
         }
     }
 
@@ -525,7 +539,7 @@ impl Content {
             Content::Kline { chart, .. } => chart.is_some(),
             Content::TimeAndSales(panel) => panel.is_some(),
             Content::Ladder(panel) => panel.is_some(),
-            Content::Starter | Content::Watchlist(_) => true,
+            Content::Starter | Content::Watchlist(_) | Content::Report(_) => true,
         }
     }
 
@@ -597,6 +611,7 @@ impl Content {
             ),
             Self::Starter
             | Self::Watchlist(_)
+            | Self::Report(_)
             | Self::Kline { chart: None, .. }
             | Self::TimeAndSales(None)
             | Self::Ladder(None)
@@ -621,6 +636,7 @@ impl PartialEq for Content {
                 | (Content::TimeAndSales(_), Content::TimeAndSales(_))
                 | (Content::Ladder(_), Content::Ladder(_))
                 | (Content::Watchlist(_), Content::Watchlist(_))
+                | (Content::Report(_), Content::Report(_))
         )
     }
 }

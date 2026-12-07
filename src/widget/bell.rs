@@ -43,35 +43,47 @@ impl<Message> canvas::Program<Message> for Bell {
         let clapper = Path::circle(Point::new(cx, cy + 5.0), 1.3);
         frame.fill(&clapper, color);
 
-        if self.unread > 0 {
-            let label = if self.unread > 99 {
-                "99+".to_owned()
-            } else {
-                self.unread.to_string()
-            };
-            let width = 5.0 + 5.0 * label.len() as f32;
-            let badge = Rectangle::new(
-                Point::new(bounds.width - width, 0.0),
-                Size::new(width, 10.0),
-            );
-            frame.fill(
-                &Path::rounded_rectangle(badge.position(), badge.size(), 5.0.into()),
-                palette.danger.base.color,
-            );
-            frame.fill_text(Text {
-                content: label,
-                position: badge.center(),
-                color: palette.danger.base.text,
-                size: 8.0.into(),
-                align_x: iced::widget::text::Alignment::Center,
-                align_y: iced::alignment::Vertical::Center,
-                font: crate::style::AZERET_MONO,
-                ..Text::default()
-            });
-        }
+        draw_badge(&mut frame, bounds, palette, self.unread);
 
         vec![frame.into_geometry()]
     }
+}
+
+/// Draws an unread count in the top-right corner of the frame (nothing
+/// when `unread` is 0). Shared by the sidebar's canvas icons.
+pub fn draw_badge(
+    frame: &mut canvas::Frame,
+    bounds: Rectangle,
+    palette: &iced::theme::palette::Extended,
+    unread: usize,
+) {
+    if unread == 0 {
+        return;
+    }
+    let label = if unread > 99 {
+        "99+".to_owned()
+    } else {
+        unread.to_string()
+    };
+    let width = 5.0 + 5.0 * label.len() as f32;
+    let badge = Rectangle::new(
+        Point::new(bounds.width - width, 0.0),
+        Size::new(width, 10.0),
+    );
+    frame.fill(
+        &Path::rounded_rectangle(badge.position(), badge.size(), 5.0.into()),
+        palette.danger.base.color,
+    );
+    frame.fill_text(Text {
+        content: label,
+        position: badge.center(),
+        color: palette.danger.base.text,
+        size: 8.0.into(),
+        align_x: iced::widget::text::Alignment::Center,
+        align_y: iced::alignment::Vertical::Center,
+        font: crate::style::AZERET_MONO,
+        ..Text::default()
+    });
 }
 
 /// A 24 x 18 bell icon with an unread badge when `unread > 0`.

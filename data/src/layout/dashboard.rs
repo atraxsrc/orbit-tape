@@ -109,6 +109,18 @@ mod tests {
     }
 
     #[test]
+    fn report_pane_round_trips() {
+        let dashboard = Dashboard {
+            pane: Pane::Report { link_group: None },
+            ..Dashboard::default()
+        };
+        let json = serde_json::to_string(&dashboard).unwrap();
+        assert!(json.contains(r#""Report":{"link_group":null}"#), "{json}");
+        let loaded: Dashboard = serde_json::from_str(&json).unwrap();
+        assert!(matches!(loaded.pane, Pane::Report { link_group: None }));
+    }
+
+    #[test]
     fn unknown_pane_kind_loads_as_starter_keeping_its_link_group() {
         // What a version without the watchlist pane does with one, and what
         // this one does with a pane kind from a newer version.
