@@ -57,6 +57,13 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.13.9" date="2026-12-07">
+      <description>
+        <p>Daily reports in the app: a sidebar list and a Daily Report pane
+        to read, page through, open in the editor or delete them. Counter-trend
+        setups now respect the plan's max stop.</p>
+      </description>
+    </release>
     <release version="0.13.8" date="2026-12-06">
       <description>
         <p>Security update: dependencies updated to clear all known RustSec

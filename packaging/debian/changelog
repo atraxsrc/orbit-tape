@@ -1,3 +1,14 @@
+orbit-tape (0.13.9-1) unstable; urgency=medium
+
+  * Daily reports in the app: a paper icon in the sidebar lists the saved
+    reports (a badge counts new ones), with delete and delete all. A
+    click opens one in a Daily Report pane: formatted, older/newer, open
+    in the text editor, delete. Only web links in a report open.
+  * Counter-trend setups whose stop is further than the plan's max stop %
+    are left out, like main setups, with the reason.
+
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Mon, 07 Dec 2026 17:45:00 +0100
+
 orbit-tape (0.13.8-1) unstable; urgency=medium
 
   * Security: dependency update that clears every RustSec advisory
