@@ -157,6 +157,34 @@ impl CosmicTheme {
     }
 }
 
+/// The colors of the panel tray icon: the theme's interface text tint (the
+/// window text color when no tint is set) and its accent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrayColors {
+    pub tint: Color,
+    pub accent: Color,
+}
+
+impl TrayColors {
+    pub fn load() -> Result<Self, CosmicThemeError> {
+        Self::load_from(&config_root()?)
+    }
+
+    pub fn load_from(root: &Path) -> Result<Self, CosmicThemeError> {
+        let is_dark = read_is_dark(root)?;
+        let dir = versioned_dir(root, if is_dark { DARK } else { LIGHT });
+        let accent: RonComponent = read_ron(&dir.join("accent"))?;
+        let tint = match read_ron::<Option<RonColor>>(&dir.join("text_tint")) {
+            Ok(Some(tint)) => tint.into(),
+            _ => read_ron::<RonContainer>(&dir.join("background"))?.on.into(),
+        };
+        Ok(Self {
+            tint,
+            accent: accent.base.into(),
+        })
+    }
+}
+
 /// COSMIC's frosted glass setting for application windows (schema `v2` on).
 ///
 /// COSMIC Settings > Appearance stores a frost level (`frosted`, e.g. `Low`),
@@ -537,6 +565,35 @@ mod tests {
         assert!(
             close(a.r, b.r) && close(a.g, b.g) && close(a.b, b.b) && close(a.a, b.a),
             "{a:?} != {b:?}"
+        );
+    }
+
+    #[test]
+    fn tray_colors_use_text_tint_or_fall_back_to_text() {
+        let fx = Fixture::new("tray");
+        fx.write_mode("v1", false);
+        fx.write_theme(&format!("{LIGHT}/v2"), Format::Hex, (250, 250, 250), 4.0);
+        // No text_tint file: the window text color.
+        let colors = TrayColors::load_from(&fx.0).unwrap();
+        assert_close(colors.tint, rgb(TEXT));
+        assert_close(colors.accent, rgb(ACCENT));
+
+        fx.write(&format!("{LIGHT}/v2/text_tint"), "None");
+        assert_close(TrayColors::load_from(&fx.0).unwrap().tint, rgb(TEXT));
+
+        fx.write(&format!("{LIGHT}/v2/text_tint"), "Some(\"#88A57DFF\")");
+        assert_close(
+            TrayColors::load_from(&fx.0).unwrap().tint,
+            rgb((136, 165, 125)),
+        );
+
+        fx.write(
+            &format!("{LIGHT}/v2/text_tint"),
+            &format!("Some({})", color(Format::Floats, (10, 20, 30))),
+        );
+        assert_close(
+            TrayColors::load_from(&fx.0).unwrap().tint,
+            rgb((10, 20, 30)),
         );
     }
 

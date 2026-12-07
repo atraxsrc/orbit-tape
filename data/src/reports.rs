@@ -5,9 +5,24 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+
+use crate::config::shared_file;
 
 /// Folder under the data folder.
 pub const REPORTS_DIR: &str = "reports";
+
+/// File in the data folder that says which reports were seen, shared by the
+/// app and the panel tray icon (`orbit-tape watch`).
+pub const SEEN_FILE: &str = "reports-seen.json";
+
+/// Reports saved or changed after `seen_ms` (ms since the Unix epoch) count
+/// as unread.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Seen {
+    seen_ms: u64,
+}
 
 /// One saved report file.
 #[derive(Debug, Clone, PartialEq)]
@@ -21,6 +36,47 @@ pub struct ReportFile {
 /// The reports folder.
 pub fn dir() -> PathBuf {
     crate::data_path(Some(REPORTS_DIR))
+}
+
+/// The shared "reports seen" file.
+pub fn seen_path() -> PathBuf {
+    crate::data_path(Some(SEEN_FILE))
+}
+
+/// Reports changed after this (ms since the Unix epoch) are unread. A
+/// missing or broken file gives 0.
+pub fn seen_ms() -> u64 {
+    seen_ms_in(&seen_path())
+}
+
+pub fn seen_ms_in(path: &Path) -> u64 {
+    shared_file::read::<Seen>(path).map_or(0, |seen| seen.seen_ms)
+}
+
+/// Marks the reports changed up to `ms` as seen; the mark never moves back.
+/// Returns the saved mark.
+pub fn mark_seen(ms: u64) -> std::io::Result<u64> {
+    mark_seen_in(&seen_path(), ms)
+}
+
+pub fn mark_seen_in(path: &Path, ms: u64) -> std::io::Result<u64> {
+    shared_file::update(path, |seen: &mut Seen| {
+        seen.seen_ms = seen.seen_ms.max(ms);
+        seen.seen_ms
+    })
+}
+
+/// How many of `files` changed after `seen_ms`.
+pub fn unread(files: &[ReportFile], seen_ms: u64) -> usize {
+    files
+        .iter()
+        .filter(|file| file.modified_ms > seen_ms)
+        .count()
+}
+
+/// The latest change of any of `files`, in ms since the Unix epoch.
+pub fn last_change_ms(files: &[ReportFile]) -> u64 {
+    files.iter().map(|file| file.modified_ms).max().unwrap_or(0)
 }
 
 /// The reports in `dir`, newest date first. Files not named like
@@ -140,6 +196,33 @@ mod tests {
         assert!(list_in(&dir).is_empty());
         delete_in(&dir, date).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn seen_mark_only_moves_forward() {
+        let dir = temp_dir("seen");
+        let path = dir.join(SEEN_FILE);
+        assert_eq!(seen_ms_in(&path), 0);
+        assert_eq!(mark_seen_in(&path, 50).unwrap(), 50);
+        assert_eq!(mark_seen_in(&path, 20).unwrap(), 50);
+        assert_eq!(seen_ms_in(&path), 50);
+        std::fs::write(&path, "not json").unwrap();
+        assert_eq!(seen_ms_in(&path), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn counts_reports_changed_after_the_mark() {
+        let file = |day: u32, modified_ms: u64| ReportFile {
+            date: NaiveDate::from_ymd_opt(2026, 12, day).unwrap(),
+            path: PathBuf::new(),
+            modified_ms,
+        };
+        let files = [file(7, 300), file(6, 200), file(5, 100)];
+        assert_eq!(unread(&files, 150), 2);
+        assert_eq!(unread(&files, 300), 0);
+        assert_eq!(last_change_ms(&files), 300);
+        assert_eq!(last_change_ms(&[]), 0);
     }
 
     #[test]

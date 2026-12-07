@@ -328,8 +328,30 @@ impl Sidebar {
         self.state.reports_seen_ms
     }
 
+    /// Marks the reports changed up to `ms` as seen, here and in the file
+    /// the panel tray icon reads.
     pub fn mark_reports_seen(&mut self, ms: u64) {
-        self.state.reports_seen_ms = self.state.reports_seen_ms.max(ms);
+        if ms <= self.state.reports_seen_ms {
+            return;
+        }
+        self.state.reports_seen_ms = ms;
+        if let Err(error) = data::reports::mark_seen(ms) {
+            log::warn!("could not save the seen reports: {error}");
+        }
+    }
+
+    /// Takes the shared mark when the tray icon moved it, and shares this
+    /// one when it is newer (also the first run after the move from the
+    /// saved state).
+    pub fn sync_reports_seen(&mut self) {
+        let shared = data::reports::seen_ms();
+        if shared > self.state.reports_seen_ms {
+            self.state.reports_seen_ms = shared;
+        } else if shared < self.state.reports_seen_ms
+            && let Err(error) = data::reports::mark_seen(self.state.reports_seen_ms)
+        {
+            log::warn!("could not save the seen reports: {error}");
+        }
     }
 
     fn nav_buttons(
