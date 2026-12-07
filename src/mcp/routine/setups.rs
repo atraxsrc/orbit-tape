@@ -157,6 +157,8 @@ pub struct Setup {
     pub skipped: Option<String>,
     pub flip: Option<Flip>,
     pub counter_trend: Option<CounterTrend>,
+    /// Why an armed counter-trend setup is left out (stop too wide).
+    pub counter_trend_skipped: Option<String>,
     pub tap_ago: Option<f64>,
     pub mss_ago: Option<f64>,
     /// Why a triggered setup is RAN, not LIVE.
@@ -407,7 +409,17 @@ impl CoinInput {
     pub fn setup(&self, rules: &Rules) -> Setup {
         let bias = self.value("x_bias").unwrap_or(0.0) as i64;
         let flip = self.flip(bias);
-        let counter_trend = self.counter_trend(rules);
+        let (counter_trend, counter_trend_skipped) = match self.counter_trend(rules) {
+            Some(ct) if ct.stop_pct.is_some_and(|pct| pct > rules.max_stop_pct) => (
+                None,
+                Some(format!(
+                    "counter-trend stop {:.2}% away is over the plan's max {}%",
+                    ct.stop_pct.unwrap_or_default(),
+                    rules.max_stop_pct
+                )),
+            ),
+            other => (other, None),
+        };
         let direction = match bias {
             1 => Some(Direction::Long),
             -1 => Some(Direction::Short),
@@ -473,6 +485,7 @@ impl CoinInput {
             skipped,
             flip,
             counter_trend,
+            counter_trend_skipped,
             tap_ago,
             mss_ago,
             ran,
@@ -768,9 +781,27 @@ mod tests {
         assert_eq!(input.counter_trend(&RULES).unwrap().t1, Some(101.0));
         let setup = input.setup(&RULES);
         assert!(setup.statuses.contains(&Status::CounterTrend));
+        assert_eq!(setup.counter_trend_skipped, None);
         // Not armed: none.
         set(&mut input, "x_ctArm", Some(0.0));
         assert!(input.counter_trend(&RULES).is_none());
+    }
+
+    #[test]
+    fn counter_trend_stop_over_the_plan_max_is_skipped() {
+        let mut input = bearish();
+        set(&mut input, "x_ctArm", Some(1.0));
+        // Stop 90 - 0.2 ATR = 89.6, 10.4% under the close of 100.
+        set(&mut input, "x_ctWick", Some(90.0));
+        let setup = input.setup(&RULES);
+        assert_eq!(setup.counter_trend, None);
+        assert!(!setup.statuses.contains(&Status::CounterTrend));
+        assert_eq!(
+            setup.counter_trend_skipped.as_deref(),
+            Some("counter-trend stop 10.40% away is over the plan's max 5%")
+        );
+        // The main setup is untouched.
+        assert!(setup.trade.is_some());
     }
 
     #[test]
