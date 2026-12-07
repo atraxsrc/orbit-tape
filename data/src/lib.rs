@@ -41,6 +41,14 @@ use crate::layout::pane::VisualConfig;
 
 pub const SAVED_STATE_PATH: &str = "saved-state.json";
 
+/// The app window holds the lock of this file (`app.lock`) while it runs,
+/// so the panel tray icon can tell whether the app is open.
+pub const APP_RUNNING_PATH: &str = "app";
+
+pub fn app_running_path() -> PathBuf {
+    data_path(Some(APP_RUNNING_PATH))
+}
+
 #[derive(Debug, Clone)]
 pub enum PaneSettingsSnapshot {
     Heatmap(chart::heatmap::SettingsSnapshot),

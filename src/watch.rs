@@ -11,7 +11,7 @@ use data::config::alert_store::AlertStore;
 use data::config::shared_file;
 
 const USAGE: &str = "\
-Usage: orbit-tape watch
+Usage: orbit-tape watch [--no-tray]
 
 Runs the alerts saved in Orbit Tape (alerts.json in the data folder) without
 a window: price alerts on live trades, indicator alerts on each bar close.
@@ -20,6 +20,9 @@ history the app shows.
 
 While the Orbit Tape app is open it runs the alerts itself; the watcher waits
 and takes over when the app quits.
+
+It also shows an icon in the panel's tray: a dot while fired alerts or daily
+reports are unread, and a menu with the latest ones. --no-tray leaves it out.
 
 To run it in the background from login:
   systemctl --user enable --now orbit-tape-watch.service
@@ -33,9 +36,15 @@ pub fn run(arguments: &[String]) -> i32 {
         println!("{USAGE}");
         return 0;
     }
-    if let Some(argument) = arguments.first() {
-        eprintln!("orbit-tape watch: unknown argument '{argument}' (see --help)");
-        return 1;
+    let mut tray = true;
+    for argument in arguments {
+        match argument.as_str() {
+            "--no-tray" => tray = false,
+            _ => {
+                eprintln!("orbit-tape watch: unknown argument '{argument}' (see --help)");
+                return 1;
+            }
+        }
     }
     if let Err(error) = setup_logging() {
         eprintln!("orbit-tape watch: could not set up logging: {error}");
@@ -45,6 +54,12 @@ pub fn run(arguments: &[String]) -> i32 {
     crate::alert_channels::set_proxy(crate::alert_channels::saved_proxy());
     // Candle volume in USDT like the charts, so volume-based indicators match.
     exchange::unit::qty::set_preferred_currency(exchange::SizeUnit::Quote);
+
+    // Before waiting for the engine lock, so the icon shows while the app
+    // runs the alerts too.
+    if tray {
+        crate::tray::start();
+    }
 
     let lock_path = AlertStore::engine_lock_path();
     let lock = match shared_file::try_lock(&lock_path) {

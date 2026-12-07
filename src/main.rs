@@ -23,6 +23,7 @@ mod scan;
 mod screen;
 mod style;
 mod theme;
+mod tray;
 mod version;
 mod watch;
 mod widget;
@@ -106,6 +107,17 @@ fn main() {
         logger::report_stderr(&error);
         std::process::exit(1);
     }
+
+    // Held while the app runs, so the panel tray icon knows it is open. On
+    // its own thread: the tray's check holds the lock for a moment too.
+    std::thread::spawn(
+        || match data::config::shared_file::lock(&data::app_running_path()) {
+            Ok(lock) => {
+                std::mem::forget(lock);
+            }
+            Err(error) => log::warn!("could not take the app lock: {error}"),
+        },
+    );
 
     std::thread::spawn(data::cleanup_old_market_data);
 
@@ -932,6 +944,8 @@ impl OrbitTape {
         if now.saturating_duration_since(self.last_reports_scan) >= REPORTS_INTERVAL {
             self.last_reports_scan = now;
             self.reports.refresh();
+            // The tray icon's "Mark all read" moves the shared mark.
+            self.sidebar.sync_reports_seen();
             // The list is open, so the user sees the new ones.
             if self.sidebar.is_menu_active(sidebar::Menu::Reports) {
                 self.sidebar
