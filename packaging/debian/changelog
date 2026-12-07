@@ -1,3 +1,13 @@
+orbit-tape (0.13.10-1) unstable; urgency=medium
+
+  * Panel tray icon from orbit-tape watch: three candles in the COSMIC
+    text tint with an accent dot while fired alerts or daily reports are
+    unread. The menu lists the latest alerts and report, opens the
+    report or the app, and marks all read, in step with the app's
+    badges. orbit-tape watch --no-tray leaves it out.
+
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Mon, 07 Dec 2026 18:45:00 +0100
+
 orbit-tape (0.13.9-1) unstable; urgency=medium
 
   * Daily reports in the app: a paper icon in the sidebar lists the saved
