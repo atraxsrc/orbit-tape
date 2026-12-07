@@ -1,3 +1,12 @@
+orbit-tape (0.13.11-1) unstable; urgency=medium
+
+  * Tray icon: the candles use the same text color as the panel's own
+    icons (COSMIC derives it from the interface text tint).
+  * Tray menu: "Close Orbit Tape" while the app is open closes it like
+    its close button, saving the layout; the watcher keeps running.
+
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Mon, 07 Dec 2026 19:30:00 +0100
+
 orbit-tape (0.13.10-1) unstable; urgency=medium
 
   * Panel tray icon from orbit-tape watch: three candles in the COSMIC
