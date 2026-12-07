@@ -72,6 +72,8 @@ pub enum Effect {
     /// A watchlist pane's change to the shared list; clicked tickers go to
     /// this link group.
     Watchlist(watchlist::Message, Option<LinkGroup>),
+    /// A report pane asks the app to open, delete or follow a link.
+    Report(super::report::Action),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +117,7 @@ pub enum Event {
     StreamModifierChanged(modal::stream::Message),
     MiniTickersListInteraction(modal::pane::mini_tickers_list::Message),
     Watchlist(watchlist::Message),
+    Report(super::report::Message),
 }
 
 pub struct State {
@@ -206,8 +209,8 @@ impl State {
             self.settings.tick_multiply = None;
         }
 
-        // A watchlist pane shows no ticker of its own.
-        if kind == ContentKind::Watchlist {
+        // Watchlist and report panes show no ticker of their own.
+        if matches!(kind, ContentKind::Watchlist | ContentKind::Report) {
             return Vec::new();
         }
 
@@ -319,7 +322,9 @@ impl State {
 
                     (content, streams)
                 }
-                ContentKind::Starter | ContentKind::Watchlist => unreachable!(),
+                ContentKind::Starter | ContentKind::Watchlist | ContentKind::Report => {
+                    unreachable!()
+                }
             }
         };
 
@@ -384,10 +389,12 @@ impl State {
         pixel_ratio: PixelRatio,
         tickers_table: &'a TickersTable,
         watchlist: &'a data::watchlist::Watchlist,
+        reports: &'a crate::reports::Library,
         theme: &'a ThemeState,
         chart_resources: &'a SharedChartResources,
     ) -> pane_grid::Content<'a, Message, Theme, Renderer> {
-        let mut top_left_buttons = if Content::Starter == self.content {
+        let mut top_left_buttons = if matches!(self.content, Content::Starter | Content::Report(_))
+        {
             row![]
         } else {
             row![link_group_button(id, self.link_group, |id| {
@@ -402,6 +409,15 @@ impl State {
                     text("Watchlist").size(crate::style::text_size::SECTION)
                 ]
                 .spacing(6)
+                .align_y(Alignment::Center),
+            );
+        } else if matches!(self.content, Content::Report(_)) {
+            top_left_buttons = top_left_buttons.push(
+                row![
+                    crate::widget::paper::paper(0),
+                    text("Daily Report").size(crate::style::text_size::SECTION)
+                ]
+                .spacing(4)
                 .align_y(Alignment::Center),
             );
         } else if let Some(kind) = self.stream_pair_kind() {
@@ -571,6 +587,8 @@ impl State {
                 theme.accents(),
             )
             .map(move |message| Message::PaneEvent(id, Event::Watchlist(message))),
+            Content::Report(view) => super::report::view(reports, view, theme.current())
+                .map(move |message| Message::PaneEvent(id, Event::Report(message))),
             Content::TimeAndSales(panel) => {
                 if let Some(panel) = panel {
                     panel.view(timezone).map(move |message| {
@@ -783,7 +801,10 @@ impl State {
                 self.content = Content::placeholder(kind);
                 self.settings.visual_config = None;
 
-                if !matches!(kind, ContentKind::Starter | ContentKind::Watchlist) {
+                if !matches!(
+                    kind,
+                    ContentKind::Starter | ContentKind::Watchlist | ContentKind::Report
+                ) {
                     self.streams = ResolvedStream::waiting(vec![]);
                     let modal = Modal::MiniTickersList(MiniPanel::new());
 
@@ -833,6 +854,12 @@ impl State {
                         Some(Effect::Watchlist(message, self.link_group))
                     }
                 };
+            }
+            Event::Report(message) => {
+                let Content::Report(view) = &mut self.content else {
+                    return None;
+                };
+                return view.update(message).map(Effect::Report);
             }
             Event::StreamModifierChanged(message) => {
                 if let Some(Modal::StreamModifier(mut modifier)) = self.modal.take() {

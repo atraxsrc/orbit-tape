@@ -106,6 +106,7 @@ iced = { version = "0.14.0", default-features = false, features = [
     "unconditional-rendering",
     "crisp",
     "wayland",
+    "markdown",
 ] }
 iced_core.workspace = true
 chrono.workspace = true

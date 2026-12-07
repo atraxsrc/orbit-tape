@@ -249,6 +249,7 @@ impl Sidebar {
         &self,
         audio_volume: Option<f32>,
         unread_alerts: usize,
+        unread_reports: usize,
         accents: crate::theme::ThemeAccents,
     ) -> Element<'_, Message> {
         let state = &self.state;
@@ -261,8 +262,13 @@ impl Sidebar {
 
         let is_table_open = self.tickers_table.is_shown;
 
-        let nav_buttons =
-            self.nav_buttons(is_table_open, audio_volume, unread_alerts, tooltip_position);
+        let nav_buttons = self.nav_buttons(
+            is_table_open,
+            audio_volume,
+            unread_alerts,
+            unread_reports,
+            tooltip_position,
+        );
 
         let tickers_table = if is_table_open {
             column![responsive(move |size| self
@@ -317,11 +323,21 @@ impl Sidebar {
         &self.state.watchlist
     }
 
+    /// Reports changed after this (ms since the Unix epoch) are unread.
+    pub fn reports_seen_ms(&self) -> u64 {
+        self.state.reports_seen_ms
+    }
+
+    pub fn mark_reports_seen(&mut self, ms: u64) {
+        self.state.reports_seen_ms = self.state.reports_seen_ms.max(ms);
+    }
+
     fn nav_buttons(
         &self,
         is_table_open: bool,
         audio_volume: Option<f32>,
         unread_alerts: usize,
+        unread_reports: usize,
         tooltip_position: TooltipPosition,
     ) -> iced::widget::Column<'_, Message> {
         let settings_modal_button = {
@@ -397,6 +413,17 @@ impl Sidebar {
             )
         };
 
+        let reports_btn = {
+            let is_active = self.is_menu_active(sidebar::Menu::Reports);
+            button_with_tooltip(
+                crate::widget::paper::paper(unread_reports),
+                Message::ToggleSidebarMenu(Some(sidebar::Menu::Reports)),
+                Some("Daily reports"),
+                tooltip_position,
+                move |theme, status| crate::style::button::transparent(theme, status, is_active),
+            )
+        };
+
         let watchlist_button = {
             let is_open = self.state.watchlist.open;
             button_with_tooltip(
@@ -416,6 +443,7 @@ impl Sidebar {
             layout_modal_button,
             audio_btn,
             alerts_btn,
+            reports_btn,
             space::vertical(),
             settings_modal_button,
         ]

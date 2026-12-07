@@ -102,6 +102,8 @@ pub enum Event {
         crate::screen::sidebar::watchlist::Message,
         Option<LinkGroup>,
     ),
+    /// A report pane asks to open its file in the editor or delete it.
+    Report(pane::report::Action),
 }
 
 impl Dashboard {
@@ -287,7 +289,7 @@ impl Dashboard {
                                 state.modal = None;
 
                                 if let Some(ticker_info) = maybe_ticker_info
-                                    && !matches!(state.content, pane::Content::Watchlist(_))
+                                    && !state.content.is_tickerless()
                                     && state.stream_pair() != Some(ticker_info)
                                 {
                                     Some((ticker_info, state.content.kind()))
@@ -412,7 +414,12 @@ impl Dashboard {
 
     fn set_focus(&mut self, window: window::Id, pane: pane_grid::Pane) {
         self.focus = Some((window, pane));
-        if !self.is_watchlist_pane(window, pane) {
+        let tickerless = match self.popout.get(&window) {
+            Some((panes, _)) => panes.get(pane),
+            None => self.panes.get(pane),
+        }
+        .is_some_and(|state| state.content.is_tickerless());
+        if !tickerless {
             self.chart_focus = Some((window, pane));
         }
     }
@@ -508,6 +515,42 @@ impl Dashboard {
         Task::none()
     }
 
+    /// Shows the report for `date` in a report pane: the open one (main
+    /// window or a popout), else a new popout window sized for reading.
+    pub fn open_report(&mut self, main_window: &Window, date: chrono::NaiveDate) -> Task<Message> {
+        let found = self
+            .iter_all_panes_mut(main_window.id)
+            .find(|(_, _, state)| matches!(state.content, pane::Content::Report(_)))
+            .map(|(window, pane, state)| {
+                state.content = pane::Content::Report(pane::report::ViewState::showing(date));
+                (window, pane)
+            });
+        if let Some((window, pane)) = found {
+            self.set_focus(window, pane);
+            return iced::window::gain_focus(window);
+        }
+
+        let (window, task) = window::open(window::Settings {
+            size: iced::Size::new(760.0, 900.0),
+            position: main_window
+                .position
+                .map(|point| window::Position::Specific(point + Vector::new(40.0, 40.0)))
+                .unwrap_or_default(),
+            exit_on_close_request: false,
+            min_size: Some(iced::Size::new(400.0, 300.0)),
+            ..window::settings()
+        });
+        let state = pane::State::from_config(
+            pane::Content::Report(pane::report::ViewState::showing(date)),
+            vec![],
+            data::layout::pane::Settings::default(),
+            None,
+        );
+        let (panes, id) = pane_grid::State::new(state);
+        self.popout.insert(window, (panes, WindowSpec::default()));
+        task.then(move |window| Task::done(Message::Pane(window, pane::Message::PaneClicked(id))))
+    }
+
     fn merge_pane(&mut self, main_window: &Window) -> Task<Message> {
         if let Some((window, pane)) = self.focus.take()
             && let Some(pane_state) = self
@@ -594,6 +637,7 @@ impl Dashboard {
         main_window: &'a Window,
         tickers_table: &'a TickersTable,
         watchlist: &'a data::watchlist::Watchlist,
+        reports: &'a crate::reports::Library,
         timezone: UserTimezone,
         pixel_ratio: PixelRatio,
         theme: &'a ThemeState,
@@ -612,6 +656,7 @@ impl Dashboard {
                 pixel_ratio,
                 tickers_table,
                 watchlist,
+                reports,
                 theme,
                 chart_resources,
             )
@@ -633,6 +678,7 @@ impl Dashboard {
         main_window: &'a Window,
         tickers_table: &'a TickersTable,
         watchlist: &'a data::watchlist::Watchlist,
+        reports: &'a crate::reports::Library,
         timezone: UserTimezone,
         pixel_ratio: PixelRatio,
         theme: &'a ThemeState,
@@ -653,6 +699,7 @@ impl Dashboard {
                         pixel_ratio,
                         tickers_table,
                         watchlist,
+                        reports,
                         theme,
                         chart_resources,
                     )
@@ -829,9 +876,8 @@ impl Dashboard {
         let pane_infos: Vec<(window::Id, pane_grid::Pane, ContentKind)> = self
             .iter_all_panes_mut(main_window)
             .filter_map(|(window, pane, state)| {
-                (state.link_group == Some(group)
-                    && !matches!(state.content, pane::Content::Watchlist(_)))
-                .then(|| (window, pane, state.content.kind()))
+                (state.link_group == Some(group) && !state.content.is_tickerless())
+                    .then(|| (window, pane, state.content.kind()))
             })
             .collect();
         if pane_infos.is_empty() {
@@ -1467,6 +1513,10 @@ impl Dashboard {
                 (Task::none(), Some(Event::OpenNetworkSettings))
             }
             Some(pane::Effect::OpenUrl(url)) => (Task::none(), Some(Event::OpenUrlRequested(url))),
+            Some(pane::Effect::Report(pane::report::Action::OpenUrl(url))) => {
+                (Task::none(), Some(Event::OpenUrlRequested(url)))
+            }
+            Some(pane::Effect::Report(action)) => (Task::none(), Some(Event::Report(action))),
             Some(pane::Effect::SharedChartResources(message)) => match *message {
                 ChartResourcesMessage::Presets(command) => (
                     Task::none(),

@@ -13,6 +13,10 @@ pub struct Sidebar {
     pub tickers_table: Option<tickers_table::Settings>,
     #[serde(default)]
     pub watchlist: Watchlist,
+    /// Daily reports saved or changed after this (ms since the Unix epoch)
+    /// count as unread.
+    #[serde(default)]
+    pub reports_seen_ms: u64,
 }
 
 impl Sidebar {
@@ -40,6 +44,7 @@ impl Default for Sidebar {
             active_menu: None,
             tickers_table: None,
             watchlist: Watchlist::default(),
+            reports_seen_ms: 0,
         }
     }
 }
@@ -68,4 +73,5 @@ pub enum Menu {
     ThemeEditor,
     Network,
     Alerts,
+    Reports,
 }

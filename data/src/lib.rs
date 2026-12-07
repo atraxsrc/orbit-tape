@@ -8,6 +8,7 @@ pub mod log;
 pub mod metadata;
 pub mod migration;
 pub mod panel;
+pub mod reports;
 pub mod stream;
 pub mod tickers_table;
 pub mod util;

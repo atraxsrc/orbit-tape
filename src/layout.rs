@@ -253,6 +253,9 @@ impl From<&pane::State> for data::Pane {
             pane::Content::Watchlist(_) => data::Pane::Watchlist {
                 link_group: pane.link_group,
             },
+            pane::Content::Report(_) => data::Pane::Report {
+                link_group: pane.link_group,
+            },
         }
     }
 }
@@ -337,6 +340,12 @@ pub fn configuration(pane: data::Pane) -> Configuration<pane::State> {
         }
         data::Pane::Watchlist { link_group } => Configuration::Pane(pane::State::from_config(
             pane::Content::Watchlist(Default::default()),
+            vec![],
+            data::layout::pane::Settings::default(),
+            link_group,
+        )),
+        data::Pane::Report { link_group } => Configuration::Pane(pane::State::from_config(
+            pane::Content::Report(Default::default()),
             vec![],
             data::layout::pane::Settings::default(),
             link_group,

@@ -18,6 +18,7 @@ mod logger;
 mod mcp;
 mod modal;
 mod notify;
+mod reports;
 mod scan;
 mod screen;
 mod style;
@@ -160,6 +161,11 @@ struct OrbitTape {
     alert_engine_owner: Arc<std::sync::atomic::AtomicBool>,
     ntfy_reports: alert_channels::Reports,
     last_alert_poll: std::time::Instant,
+    /// Saved daily reports, re-read every few seconds.
+    reports: reports::Library,
+    last_reports_scan: std::time::Instant,
+    /// "Delete all" in the report list waits for a confirm.
+    reports_confirm_all: bool,
     window_scale_factors: window::WindowScaleFactors,
     network: Deferred<data::Network>,
 }
@@ -192,6 +198,7 @@ enum Message {
     /// Periodic check for COSMIC theme changes.
     PollCosmicTheme,
     AlertHistory(modal::alert_history::Message),
+    Reports(modal::reports::Message),
     /// Indicator source files changed on disk (debounced).
     IndicatorFilesChanged,
     IndicatorsReloaded(Result<data::chart::kline::indicators::IndicatorReloadReport, String>),
@@ -268,6 +275,9 @@ impl OrbitTape {
             alert_engine_owner,
             ntfy_reports: alert_channels::Reports::default(),
             last_alert_poll: std::time::Instant::now(),
+            reports: reports::Library::load(),
+            last_reports_scan: std::time::Instant::now(),
+            reports_confirm_all: false,
             network_editor: NetworkEditor::new(&network),
             network,
         };
@@ -431,6 +441,10 @@ impl OrbitTape {
                 let additional_task = match event {
                     Some(dashboard::Event::OpenUrlRequested(url)) => {
                         self.open_url(&url);
+                        Task::none()
+                    }
+                    Some(dashboard::Event::Report(action)) => {
+                        self.report_pane_action(action);
                         Task::none()
                     }
                     Some(dashboard::Event::Notification(toast)) => {
@@ -643,6 +657,7 @@ impl OrbitTape {
             }
             Message::IndicatorsReloaded(result) => self.indicators_reloaded(result),
             Message::AlertHistory(message) => return self.update_alert_history(message),
+            Message::Reports(message) => return self.update_reports(message),
             Message::ThemeEditor(msg) => {
                 let action = self.theme_editor.update(msg, &self.theme);
 
@@ -790,6 +805,12 @@ impl OrbitTape {
                     {
                         self.mark_alerts_read();
                     }
+                    Some(screen::sidebar::Action::MenuChanged(Some(sidebar::Menu::Reports))) => {
+                        self.reports_confirm_all = false;
+                        self.reports.refresh();
+                        self.sidebar
+                            .mark_reports_seen(self.reports.last_change_ms());
+                    }
                     Some(screen::sidebar::Action::MenuChanged(_)) => {}
                     Some(screen::sidebar::Action::TickerSelected(ticker_info, content)) => {
                         let main_window_id = self.main_window.id;
@@ -907,6 +928,16 @@ impl OrbitTape {
         }
         self.last_alert_poll = now;
         self.reload_shared_alerts();
+        const REPORTS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
+        if now.saturating_duration_since(self.last_reports_scan) >= REPORTS_INTERVAL {
+            self.last_reports_scan = now;
+            self.reports.refresh();
+            // The list is open, so the user sees the new ones.
+            if self.sidebar.is_menu_active(sidebar::Menu::Reports) {
+                self.sidebar
+                    .mark_reports_seen(self.reports.last_change_ms());
+            }
+        }
         for report in self.ntfy_reports.take() {
             self.notifications.push(match report {
                 Ok(text) => Toast::info(text),
@@ -1054,6 +1085,64 @@ impl OrbitTape {
         }
     }
 
+    fn update_reports(&mut self, message: modal::reports::Message) -> Task<Message> {
+        use modal::reports::Message as Reports;
+        match message {
+            Reports::Open(date) => {
+                self.sidebar.set_menu(None);
+                self.reports_confirm_all = false;
+                let main_window = self.main_window;
+                return self
+                    .active_dashboard_mut()
+                    .open_report(&main_window, date)
+                    .map(move |event| Message::Dashboard {
+                        layout_id: None,
+                        event,
+                    });
+            }
+            Reports::Delete(date) => {
+                if let Err(error) = self.reports.delete(date) {
+                    self.notifications.push(Toast::error(format!(
+                        "Could not delete the report: {error}"
+                    )));
+                }
+            }
+            Reports::AskDeleteAll => self.reports_confirm_all = true,
+            Reports::CancelDeleteAll => self.reports_confirm_all = false,
+            Reports::DeleteAll => {
+                self.reports_confirm_all = false;
+                if let Err(error) = self.reports.delete_all() {
+                    self.notifications.push(Toast::error(format!(
+                        "Could not delete the reports: {error}"
+                    )));
+                }
+            }
+        }
+        Task::none()
+    }
+
+    /// Opens a report in the text editor or deletes it, for a report pane.
+    fn report_pane_action(&mut self, action: screen::dashboard::pane::report::Action) {
+        use screen::dashboard::pane::report::Action;
+        match action {
+            Action::Open(date) => {
+                let path = data::reports::path_in(self.reports.dir(), date);
+                if let Err(err) = data::open_url(&path.to_string_lossy()) {
+                    self.notifications
+                        .push(Toast::error(format!("Could not open the report: {err}")));
+                }
+            }
+            Action::Delete(date) => {
+                if let Err(error) = self.reports.delete(date) {
+                    self.notifications.push(Toast::error(format!(
+                        "Could not delete the report: {error}"
+                    )));
+                }
+            }
+            Action::OpenUrl(url) => self.open_url(&url),
+        }
+    }
+
     fn mark_alerts_read(&mut self) {
         self.alert_history.mark_read();
         match data::config::alert_history::AlertHistory::mark_read_saved() {
@@ -1155,6 +1244,7 @@ impl OrbitTape {
                 .view(
                     self.audio_stream.volume(),
                     self.alert_history.unread(),
+                    self.reports.unread(self.sidebar.reports_seen_ms()),
                     self.theme.accents(),
                 )
                 .map(Message::Sidebar);
@@ -1163,6 +1253,7 @@ impl OrbitTape {
                     &self.main_window,
                     tickers_table,
                     self.sidebar.watchlist(),
+                    &self.reports,
                     self.settings.timezone,
                     pixel_ratio,
                     &self.theme,
@@ -1195,6 +1286,7 @@ impl OrbitTape {
                         &self.main_window,
                         tickers_table,
                         self.sidebar.watchlist(),
+                        &self.reports,
                         self.settings.timezone,
                         pixel_ratio,
                         &self.theme,
@@ -1651,6 +1743,26 @@ impl OrbitTape {
                         },
                     )
                     .map(Message::AlertHistory),
+                    Message::Sidebar(screen::sidebar::Message::ToggleSidebarMenu(None)),
+                    padding,
+                    Alignment::Start,
+                    align_x,
+                )
+            }
+            sidebar::Menu::Reports => {
+                let (align_x, padding) = match sidebar_pos {
+                    sidebar::Position::Left => (Alignment::Start, padding::left(44).top(140)),
+                    sidebar::Position::Right => (Alignment::End, padding::right(44).top(140)),
+                };
+
+                dashboard_modal(
+                    base,
+                    modal::reports::view(
+                        &self.reports,
+                        self.sidebar.reports_seen_ms(),
+                        self.reports_confirm_all,
+                    )
+                    .map(Message::Reports),
                     Message::Sidebar(screen::sidebar::Message::ToggleSidebarMenu(None)),
                     padding,
                     Alignment::Start,
