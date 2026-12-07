@@ -176,6 +176,8 @@ struct OrbitTape {
     /// Saved daily reports, re-read every few seconds.
     reports: reports::Library,
     last_reports_scan: std::time::Instant,
+    /// When the app started; older close requests from the tray are ignored.
+    started_at: std::time::SystemTime,
     /// "Delete all" in the report list waits for a confirm.
     reports_confirm_all: bool,
     window_scale_factors: window::WindowScaleFactors,
@@ -192,6 +194,8 @@ enum Message {
         event: dashboard::Message,
     },
     Tick(std::time::Instant),
+    /// Check whether the panel tray icon asked the app to close.
+    PollCloseRequest,
     WindowEvent(window::Event),
     ExitRequested(HashMap<window::Id, WindowSpec>),
     SaveStateRequested(HashMap<window::Id, WindowSpec>),
@@ -289,6 +293,7 @@ impl OrbitTape {
             last_alert_poll: std::time::Instant::now(),
             reports: reports::Library::load(),
             last_reports_scan: std::time::Instant::now(),
+            started_at: std::time::SystemTime::now(),
             reports_confirm_all: false,
             network_editor: NetworkEditor::new(&network),
             network,
@@ -400,6 +405,13 @@ impl OrbitTape {
                 return self.map_dashboard_task(task, None);
             }
             Message::WindowEvent(event) => return self.handle_window_event(event),
+            Message::PollCloseRequest => {
+                if data::take_app_close_request(self.started_at) {
+                    log::info!("closing: the tray icon asked to");
+                    let main_window = self.main_window.id;
+                    return self.handle_window_event(window::Event::CloseRequested(main_window));
+                }
+            }
             Message::WindowScaleFactorUpdated {
                 window,
                 scale_factor,
@@ -1391,6 +1403,10 @@ impl OrbitTape {
         let indicator_files =
             indicator_watch::subscription().map(|()| Message::IndicatorFilesChanged);
 
+        // Not on frames: those stop while the window is minimized or hidden.
+        let close_request =
+            iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::PollCloseRequest);
+
         Subscription::batch(vec![
             exchange_streams,
             sidebar,
@@ -1399,6 +1415,7 @@ impl OrbitTape {
             hotkeys,
             cosmic_theme,
             indicator_files,
+            close_request,
         ])
     }
 

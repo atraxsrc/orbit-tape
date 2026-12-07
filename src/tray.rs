@@ -1,11 +1,12 @@
 //! Panel tray icon (a StatusNotifierItem), run by `orbit-tape watch`.
 //!
-//! Three candles in the COSMIC theme's interface text tint, with a dot in
+//! Three candles in the COSMIC theme's text color (derived from the
+//! interface text tint, like the panel's own icons), with a dot in
 //! the accent color while fired alerts or daily reports are unread. The
-//! menu lists the latest alerts and report and marks them read. Everything
-//! comes from the files the app shares (`alert-history.json`, the reports
-//! folder, `reports-seen.json`), so the tray and the app's sidebar badges
-//! stay in step. The theme and the files are read again every 2 seconds.
+//! menu lists the latest alerts and report, opens or closes the app and
+//! marks them read. Everything comes from the files the app shares
+//! (`alert-history.json`, the reports folder, `reports-seen.json`), so the
+//! tray and the app's sidebar badges stay in step. The theme and the files are read again every 2 seconds.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -255,20 +256,23 @@ impl ksni::Tray for Tray {
         }
         items.push(MenuItem::Separator);
 
-        items.push(
+        items.push(if self.shown.app_open {
             StandardItem {
-                label: if self.shown.app_open {
-                    "Orbit Tape is open".to_owned()
-                } else {
-                    "Open Orbit Tape".to_owned()
-                },
-                enabled: !self.shown.app_open,
+                label: "Close Orbit Tape".to_owned(),
+                icon_name: "window-close".to_owned(),
+                activate: Box::new(|_: &mut Self| close_app()),
+                ..Default::default()
+            }
+            .into()
+        } else {
+            StandardItem {
+                label: "Open Orbit Tape".to_owned(),
                 icon_name: crate::APP_ID.to_owned(),
                 activate: Box::new(|_: &mut Self| open_app()),
                 ..Default::default()
             }
-            .into(),
-        );
+            .into()
+        });
         items.push(
             StandardItem {
                 label: "Mark all read".to_owned(),
@@ -319,6 +323,14 @@ fn open_report(path: &Path) {
     }
 }
 
+/// Asks the open app to close; it saves its layout like on its close button.
+/// The watcher and this icon keep running.
+fn close_app() {
+    if let Err(error) = data::request_app_close() {
+        log::warn!("tray icon: could not ask the app to close: {error}");
+    }
+}
+
 /// Starts the app (this same binary with no arguments), detached.
 fn open_app() {
     let exe = match std::env::current_exe() {
@@ -345,7 +357,7 @@ fn open_app() {
 /// Outside COSMIC (or with an unreadable theme): light gray candles, the
 /// app icon's gold for the dot.
 const FALLBACK_COLORS: TrayColors = TrayColors {
-    tint: Color::from_rgb(0.85, 0.85, 0.85),
+    text: Color::from_rgb(0.85, 0.85, 0.85),
     accent: Color::from_rgb(0.949, 0.757, 0.306),
 };
 
@@ -452,7 +464,7 @@ fn icon(size: i32, colors: TrayColors, unread: bool) -> ksni::Icon {
                 }
             }
             let mut alpha = hits as f32 / (SUPERSAMPLE * SUPERSAMPLE) as f32;
-            let mut color = colors.tint;
+            let mut color = colors.text;
             if unread {
                 let distance =
                     ((px as f32 + 0.5 - dot_x).powi(2) + (py as f32 + 0.5 - dot_y).powi(2)).sqrt();
@@ -478,7 +490,7 @@ mod tests {
     use super::*;
 
     const COLORS: TrayColors = TrayColors {
-        tint: Color::from_rgb(0.0, 1.0, 0.0),
+        text: Color::from_rgb(0.0, 1.0, 0.0),
         accent: Color::from_rgb(1.0, 0.0, 0.0),
     };
 
@@ -488,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn icon_is_argb_in_the_tint_with_an_accent_dot_when_unread() {
+    fn icon_is_argb_in_the_text_color_with_an_accent_dot_when_unread() {
         for size in ICON_SIZES {
             let icon = icon(size, COLORS, false);
             assert_eq!(icon.data.len(), (size * size * 4) as usize);

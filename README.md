@@ -73,7 +73,7 @@ work; see [Credits](#credits).
 - **Headless scan, watcher and MCP server:** `orbit-tape scan` runs an
   indicator over a coin list from a systemd timer, `orbit-tape watch` runs the
   saved alerts as a systemd user service (with a panel tray icon: three candles
-  in the COSMIC text tint, an accent dot while alerts or reports are unread,
+  in the COSMIC text color, an accent dot while alerts or reports are unread,
   a menu with the latest ones; `--no-tray` leaves it out), and `orbit-tape mcp` gives AI
   assistants market tools and alert management. See
   [Headless scan](#headless-scan) and
