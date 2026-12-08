@@ -57,6 +57,13 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.13.12" date="2026-12-08">
+      <description>
+        <p>A COSMIC panel applet shows unread alerts and the latest daily
+        report and can sit anywhere in the panel. The tray icon steps aside
+        while it runs.</p>
+      </description>
+    </release>
     <release version="0.13.11" date="2026-12-07">
       <description>
         <p>The tray icon matches the panel's other icons, and its menu can
