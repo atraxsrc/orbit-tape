@@ -77,9 +77,16 @@ fn main() -> cosmic::iced::Result {
 }
 
 /// Warnings, and what this applet and the shared files say, to stderr.
+/// The panel starts the applet, so its lines end up in the session's
+/// journal among other programs': each starts with the applet's name.
 fn setup_logging() {
     let result = fern::Dispatch::new()
-        .format(|out, message, record| out.finish(format_args!("{}: {message}", record.level())))
+        .format(|out, message, record| {
+            out.finish(format_args!(
+                "orbit-tape-applet {}: {message}",
+                record.level()
+            ))
+        })
         .level(log::LevelFilter::Warn)
         .level_for("orbit_tape_applet", log::LevelFilter::Info)
         .level_for("orbit_tape_data", log::LevelFilter::Info)
@@ -327,7 +334,11 @@ impl Applet {
             return;
         }
         match inbox::hold_applet_lock() {
-            Ok(lock) => self.running = lock,
+            Ok(Some(lock)) => {
+                self.running = Some(lock);
+                log::info!("holding applet.lock, so the tray icon of orbit-tape watch hides");
+            }
+            Ok(None) => {}
             Err(error) => {
                 if !self.lock_error_logged {
                     self.lock_error_logged = true;
