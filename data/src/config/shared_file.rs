@@ -90,6 +90,17 @@ pub fn try_lock(path: &Path) -> io::Result<Option<Lock>> {
     }
 }
 
+/// Takes a shared lock of `path` when nobody holds it alone. Others can
+/// share it, but nobody can take it alone while it is shared.
+pub fn try_lock_shared(path: &Path) -> io::Result<Option<Lock>> {
+    let file = open_lock_file(path)?;
+    match file.try_lock_shared() {
+        Ok(()) => Ok(Some(Lock(file))),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
 fn lock_path(path: &Path) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".lock");
@@ -214,6 +225,24 @@ mod tests {
         assert!(try_lock(&path).unwrap().is_none());
         drop(held);
         assert!(try_lock(&path).unwrap().is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shared_locks_share_and_keep_others_out() {
+        let dir = temp_dir("shared");
+        let path = dir.join("applet");
+        let first = try_lock_shared(&path).unwrap();
+        let second = try_lock_shared(&path).unwrap();
+        assert!(first.is_some() && second.is_some());
+        assert!(try_lock(&path).unwrap().is_none());
+        drop(first);
+        assert!(try_lock(&path).unwrap().is_none());
+        drop(second);
+        let alone = try_lock(&path).unwrap();
+        assert!(alone.is_some());
+        assert!(try_lock_shared(&path).unwrap().is_none());
+        drop(alone);
         let _ = fs::remove_dir_all(&dir);
     }
 }
