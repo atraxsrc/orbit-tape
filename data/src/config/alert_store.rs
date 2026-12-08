@@ -59,6 +59,18 @@ pub struct Channels {
     pub ntfy: NtfySettings,
 }
 
+impl Channels {
+    /// Where a new alert goes unless told otherwise: the desktop and the
+    /// phone once an ntfy topic is set, else the desktop alone.
+    pub fn new_alert_default(&self) -> Channel {
+        if self.ntfy.is_set() {
+            Channel::Both
+        } else {
+            Channel::Desktop
+        }
+    }
+}
+
 /// ntfy push notifications (<https://ntfy.sh>): anyone who knows the topic
 /// can read it, so it should be hard to guess.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -452,6 +464,16 @@ mod tests {
             fired_at: None,
             error: None,
         }
+    }
+
+    #[test]
+    fn new_alerts_go_to_the_phone_once_ntfy_is_set() {
+        let mut channels = Channels::default();
+        assert_eq!(channels.new_alert_default(), Channel::Desktop);
+        channels.ntfy.topic = "   ".to_owned();
+        assert_eq!(channels.new_alert_default(), Channel::Desktop);
+        channels.ntfy.topic = "orbit-test-topic".to_owned();
+        assert_eq!(channels.new_alert_default(), Channel::Both);
     }
 
     #[test]

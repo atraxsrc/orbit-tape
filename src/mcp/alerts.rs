@@ -49,7 +49,8 @@ pub struct CreateAlertParams {
     /// once per bar, and stays on until deleted; the default) or once (fire,
     /// then turn off).
     pub frequency: Option<String>,
-    /// desktop, ntfy (the user's phone) or both. Default desktop.
+    /// desktop, ntfy (the user's phone) or both. Default both once the user
+    /// has set an ntfy topic, else desktop.
     pub channel: Option<String>,
     /// Extra text for the notification.
     pub message: Option<String>,
@@ -266,10 +267,10 @@ impl OrbitTapeMcp {
         };
         let coin = symbol_coin(&params.symbol)?;
         let timeframe = timeframe(params.timeframe.as_deref())?;
-        let channel = params
-            .channel
-            .as_deref()
-            .map_or(Ok(Channel::Desktop), parse_channel)?;
+        let channel = match params.channel.as_deref() {
+            Some(text) => parse_channel(text)?,
+            None => self.read_store()?.channels.new_alert_default(),
+        };
         self.check_ntfy(channel)?;
 
         let (kind, default_frequency) = if params.condition.trim().eq_ignore_ascii_case("indicator")
