@@ -70,7 +70,7 @@ repository = "https://github.com/atraxsrc/orbit-tape"
 homepage = "https://github.com/atraxsrc/orbit-tape"
 
 [workspace]
-members = [ "data", "exchange", "indicator-engine"]
+members = [ "applet", "data", "exchange", "indicator-engine"]
 
 [workspace.dependencies]
 iced_core = { version = "0.14.0", features = ["serde"] }
