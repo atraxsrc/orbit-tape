@@ -80,7 +80,7 @@ a desktop theme role such as `theme.danger` (`theme.text@f0` with alpha).
 | `test_indicator` | Same as `orbit-tape-indicator test`: check, then run on synthetic bars. | `path`, `namespace` |
 | `list_indicators` | Your installed indicators: name, ID, path relative to its indicators folder (`roman/roman-setup.ind`) with `source` `user` or `bundled`, inputs with defaults and options, and alert conditions. | none |
 | `alert_history` | The newest alerts that fired (in the app or `orbit-tape watch`), from the saved history: fire time, the bar it fired on (`bar_utc`, null for alerts saved by older versions), exchange, market, timeframe, condition, price (a number) and `missed_while_closed`. | `last` (default 20, at most 200) |
-| `create_alert` | Saves an alert: a price crossing a level, or an indicator's alert condition on a closed bar. Returns its ID, a one-line summary and whether a program runs the alerts now. | `symbol`, `exchange`, `market` (`perp` default, or `spot`: OKX USDT spot pairs such as `BTC-USDT`), `condition` (`crosses_above`, `crosses_below`, `crosses`, `indicator`), `price`, `indicator`, `alert` (one condition; default any), `inputs`, `timeframe` (default 1h), `frequency` (`every_bar` = every time, default, or `once`), `channel` (`desktop`, `ntfy`, `both`), `message` |
+| `create_alert` | Saves an alert: a price crossing a level, or an indicator's alert condition on a closed bar. Returns its ID, a one-line summary and whether a program runs the alerts now. | `symbol`, `exchange`, `market` (`perp` default, or `spot`: OKX USDT spot pairs such as `BTC-USDT`), `condition` (`crosses_above`, `crosses_below`, `crosses`, `indicator`), `price`, `indicator`, `alert` (one condition; default any), `inputs`, `timeframe` (default 1h), `frequency` (`every_bar` = every time, default, or `once`), `channel` (`desktop`, `ntfy`, `both`; default `both` once an ntfy topic is set, else `desktop`), `message` |
 | `list_alerts` | The saved alerts with ID, summary, status (`active`, `paused`, `fired`), who made them and any error. | none |
 | `update_alert` | Changes an alert's price, direction, frequency, channel, message, or pauses/resumes it. | `id` and the fields to change |
 | `delete_alert` | Deletes an alert. | `id` |
@@ -211,7 +211,9 @@ alerts made in the app are saved there too.
   pair and side within 0.5% of a saved one (active, paused or fired); it
   answers `duplicate: true` with the saved alert's ID.
 - **Channels:** `desktop` notifications, `ntfy` push messages to your phone,
-  or `both`. ntfy needs a topic in Settings > Alerts (see below).
+  or `both`. ntfy needs a topic in Settings > Alerts (see below). A new
+  alert, from `create_alert` or drawn on a chart, goes to `both` once a
+  topic is set, else to `desktop`.
 - **Markets:** USDT perpetuals on Binance or OKX by default; with
   `market: "spot"`, OKX USDT spot pairs (e.g. `BTC-USDT`). Spot alerts show
   `OKX spot` in their summary.

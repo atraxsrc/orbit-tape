@@ -88,6 +88,56 @@ fn take_close_request_at(path: &std::path::Path, since: std::time::SystemTime) -
     modified >= since
 }
 
+/// The panel applet's and tray icon's "Open Orbit Tape" write this file
+/// while the app runs; the app checks for it and brings its window to the
+/// front. It holds the xdg-activation token of the click, or nothing.
+pub const APP_SHOW_REQUEST_PATH: &str = "app-show-request";
+
+pub fn app_show_request_path() -> PathBuf {
+    data_path(Some(APP_SHOW_REQUEST_PATH))
+}
+
+/// A request to bring the app's window to the front.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShowRequest {
+    /// The activation token the panel gave for the click: on Wayland, a
+    /// window may only take the focus with one.
+    pub token: Option<String>,
+}
+
+/// Asks the running app to bring its window to the front, with the
+/// activation `token` of the click when there is one.
+pub fn request_app_show(token: Option<&str>) -> std::io::Result<()> {
+    write_show_request_at(&app_show_request_path(), token)
+}
+
+/// A show request written at or after `since` (when the app started), and
+/// takes it away.
+pub fn take_app_show_request(since: std::time::SystemTime) -> Option<ShowRequest> {
+    take_show_request_at(&app_show_request_path(), since)
+}
+
+/// Written whole and renamed into place, so the app never reads half a
+/// token.
+fn write_show_request_at(path: &std::path::Path, token: Option<&str>) -> std::io::Result<()> {
+    let partial = path.with_extension("partial");
+    std::fs::write(&partial, token.unwrap_or_default())?;
+    std::fs::rename(&partial, path)
+}
+
+fn take_show_request_at(
+    path: &std::path::Path,
+    since: std::time::SystemTime,
+) -> Option<ShowRequest> {
+    let modified = std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()?;
+    let token = std::fs::read_to_string(path).unwrap_or_default();
+    let _ = std::fs::remove_file(path);
+    let token = Some(token.trim().to_owned()).filter(|token| !token.is_empty());
+    (modified >= since).then_some(ShowRequest { token })
+}
+
 #[derive(Debug, Clone)]
 pub enum PaneSettingsSnapshot {
     Heatmap(chart::heatmap::SettingsSnapshot),
@@ -351,6 +401,42 @@ mod tests {
         // Written before the app started: ignored, and cleared.
         std::fs::write(&path, "close\n").unwrap();
         assert!(!take_close_request_at(&path, later));
+        assert!(!path.exists());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn show_request_carries_its_token_and_is_taken_away() {
+        let dir = std::env::temp_dir().join(format!("orbit-tape-show-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(APP_SHOW_REQUEST_PATH);
+        let long_ago = SystemTime::UNIX_EPOCH;
+        let later = SystemTime::now() + Duration::from_secs(3600);
+
+        assert_eq!(take_show_request_at(&path, long_ago), None);
+
+        write_show_request_at(&path, Some("token-1")).unwrap();
+        assert_eq!(
+            take_show_request_at(&path, long_ago),
+            Some(ShowRequest {
+                token: Some("token-1".to_owned())
+            })
+        );
+        assert!(!path.exists());
+        assert!(!path.with_extension("partial").exists());
+
+        // The tray icon has no token.
+        write_show_request_at(&path, None).unwrap();
+        assert_eq!(
+            take_show_request_at(&path, long_ago),
+            Some(ShowRequest { token: None })
+        );
+
+        // Written before the app started: ignored, and cleared.
+        write_show_request_at(&path, Some("token-2")).unwrap();
+        assert_eq!(take_show_request_at(&path, later), None);
         assert!(!path.exists());
 
         std::fs::remove_dir_all(&dir).unwrap();

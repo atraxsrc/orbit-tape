@@ -26,6 +26,7 @@ mod theme;
 mod tray;
 mod version;
 mod watch;
+mod wayland;
 mod widget;
 mod window;
 
@@ -410,6 +411,10 @@ impl OrbitTape {
                     log::info!("closing: the tray icon asked to");
                     let main_window = self.main_window.id;
                     return self.handle_window_event(window::Event::CloseRequested(main_window));
+                }
+                if let Some(request) = data::take_app_show_request(self.started_at) {
+                    log::info!("showing the window: the panel asked to");
+                    return self.show_main_window(request.token);
                 }
             }
             Message::WindowScaleFactorUpdated {
@@ -1416,6 +1421,30 @@ impl OrbitTape {
             cosmic_theme,
             indicator_files,
             close_request,
+        ])
+    }
+
+    /// Brings the main window to the front, unminimized. On Wayland only
+    /// the activation `token` of the click can do it; without one the
+    /// window asks for attention instead. On X11 a focus request does it.
+    fn show_main_window(&self, token: Option<String>) -> Task<Message> {
+        let id = self.main_window.id;
+        let raise = match token {
+            Some(token) => iced::window::run(id, move |window| {
+                if let Err(error) = wayland::activate(window, &token) {
+                    log::info!("could not raise the window on Wayland: {error}");
+                }
+            })
+            .discard(),
+            None => iced::window::request_user_attention(
+                id,
+                Some(iced::window::UserAttention::Informational),
+            ),
+        };
+        Task::batch([
+            iced::window::minimize(id, false),
+            raise,
+            iced::window::gain_focus(id),
         ])
     }
 

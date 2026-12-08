@@ -16,15 +16,10 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
 use iced::window;
-use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
-    backend::{Backend, ObjectId},
     globals::{GlobalListContents, registry_queue_init},
-    protocol::{
-        wl_compositor::WlCompositor, wl_region::WlRegion, wl_registry::WlRegistry,
-        wl_surface::WlSurface,
-    },
+    protocol::{wl_compositor::WlCompositor, wl_region::WlRegion, wl_registry::WlRegistry},
 };
 use wayland_protocols::ext::background_effect::v1::client::{
     ext_background_effect_manager_v1::{self, Capability, ExtBackgroundEffectManagerV1},
@@ -92,20 +87,7 @@ struct State {
 
 impl Blur {
     fn new(window: &dyn iced::window::Window) -> Result<Self, String> {
-        let display = window.display_handle().map_err(|err| err.to_string())?;
-        let RawDisplayHandle::Wayland(display) = display.as_raw() else {
-            return Err("not a Wayland window".to_owned());
-        };
-        let handle = window.window_handle().map_err(|err| err.to_string())?;
-        let RawWindowHandle::Wayland(handle) = handle.as_raw() else {
-            return Err("not a Wayland window".to_owned());
-        };
-
-        // SAFETY: the display belongs to winit and outlives every window, and
-        // a foreign backend never disconnects it. Our requests go through our
-        // own event queue.
-        let backend = unsafe { Backend::from_foreign_display(display.display.as_ptr().cast()) };
-        let connection = Connection::from_backend(backend);
+        let (connection, surface) = crate::wayland::connection_and_surface(window)?;
         let (globals, mut queue) =
             registry_queue_init::<State>(&connection).map_err(|err| err.to_string())?;
         let qh = queue.handle();
@@ -116,14 +98,6 @@ impl Blur {
         let compositor: WlCompositor = globals
             .bind(&qh, 1..=6, ())
             .map_err(|err| err.to_string())?;
-
-        // SAFETY: the pointer is winit's live wl_surface for this window; the
-        // proxy only borrows it and never destroys it.
-        let surface_id =
-            unsafe { ObjectId::from_ptr(WlSurface::interface(), handle.surface.as_ptr().cast()) }
-                .map_err(|_| "invalid surface".to_owned())?;
-        let surface = WlSurface::from_id(&connection, surface_id)
-            .map_err(|_| "invalid surface".to_owned())?;
 
         let effect = manager.get_background_effect(&surface, &qh, ());
 

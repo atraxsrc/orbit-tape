@@ -20,7 +20,7 @@ use data::chart::Basis;
 use data::chart::kline::YUnit;
 use data::chart::kline::drawing::DrawingStyle;
 use data::config::alert_store::{
-    AlertKind, AlertStore, Channel, Creator, Frequency, PriceCross, StoredAlert,
+    AlertKind, AlertStore, Creator, Frequency, PriceCross, StoredAlert,
 };
 use exchange::unit::price::Price;
 use exchange::{Ticker, TickerInfo, Timeframe, UnixMs};
@@ -105,7 +105,7 @@ impl AlertSync {
             },
             message: String::new(),
             frequency: Frequency::EveryBar,
-            channel: Channel::Desktop,
+            channel: store.channels.new_alert_default(),
             enabled: armed,
             created_by: Creator::App,
             created_at: now.as_u64(),
@@ -235,6 +235,7 @@ impl AlertSync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use data::config::alert_store::Channel;
     use exchange::adapter::Exchange;
 
     fn info() -> TickerInfo {
@@ -388,6 +389,23 @@ mod tests {
         );
         assert!(tools.alert_lines().is_empty());
         assert!(store.alerts.is_empty());
+    }
+
+    #[test]
+    fn a_drawn_line_goes_to_the_phone_once_ntfy_is_set() {
+        let mut tools = DrawingTools::default();
+        let mut sync = AlertSync::default();
+        let mut store = AlertStore::default();
+        let first = tools.add_alert_line(String::new(), YUnit(600_000), true, UnixMs(0), style());
+        tools.clear_alert_id_for_test(first);
+        run(&mut sync, &mut tools, &mut store);
+        assert_eq!(store.alerts[0].channel, Channel::Desktop);
+
+        store.channels.ntfy.topic = "orbit-test-topic".to_owned();
+        let second = tools.add_alert_line(String::new(), YUnit(500_000), true, UnixMs(0), style());
+        tools.clear_alert_id_for_test(second);
+        run(&mut sync, &mut tools, &mut store);
+        assert_eq!(store.alerts[1].channel, Channel::Both);
     }
 
     #[test]
