@@ -74,7 +74,8 @@ work; see [Credits](#credits).
   indicator over a coin list from a systemd timer, `orbit-tape watch` runs the
   saved alerts as a systemd user service (with a panel tray icon: three candles
   in the COSMIC text color, an accent dot while alerts or reports are unread,
-  a menu with the latest ones; `--no-tray` leaves it out), and `orbit-tape mcp` gives AI
+  a menu with the latest ones; `--no-tray` leaves it out, and it hides while
+  the [panel applet](#cosmic-status) runs), and `orbit-tape mcp` gives AI
   assistants market tools and alert management. See
   [Headless scan](#headless-scan) and
   [MCP server](#mcp-server-for-ai-assistants).
@@ -143,6 +144,13 @@ What is COSMIC-specific today:
   COSMIC's frosted-window setting, or a hand-set opacity.
 - **Desktop notifications** through the freedesktop notification service that
   COSMIC provides.
+- **Panel applet:** `orbit-tape-applet`, a native COSMIC applet built on
+  libcosmic. Add **Orbit Tape** in Settings → Desktop → Panel (or Dock) →
+  Applets → Add applet, then drag it to any place in the panel. It shows the
+  candles in the panel's icon color with an accent dot while fired alerts or
+  daily reports are unread; a click opens a popup with the latest alerts and
+  report, Open or Close Orbit Tape, and Mark all read. While it runs, the
+  watcher's tray icon hides, so Orbit Tape shows once.
 
 Planned:
 
@@ -170,7 +178,8 @@ Updates are manual for now: download the new release and run the same
 command. Uninstall with `sudo apt remove orbit-tape`; your settings in
 `~/.local/share/orbit-tape` are kept.
 
-The package also installs `orbit-tape-indicator`, the indicator CLI, and
+The package also installs `orbit-tape-indicator`, the indicator CLI,
+`orbit-tape-applet`, the [COSMIC panel applet](#cosmic-status), and
 copies of the Roman and market indicators in
 `/usr/share/doc/orbit-tape/indicators/`. After an update, the Indicators
 panel (and the MCP tools) name any copy in your own indicators folder that is
@@ -180,7 +189,7 @@ keeps running until you do.
 ### Build from source (Pop!_OS 26.04)
 
 ```sh
-sudo apt install build-essential pkg-config libasound2-dev git curl
+sudo apt install build-essential pkg-config libasound2-dev libxkbcommon-dev git curl
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # Rust via rustup
 
 git clone https://github.com/atraxsrc/orbit-tape
@@ -192,6 +201,12 @@ cargo build --release --locked
 `orbit-tape --help` lists the commands (`scan`, `watch`, `mcp`, `report`) and
 options, and `orbit-tape --version` prints the version. Each command has its
 own `--help`.
+
+The panel applet is a separate build, so libcosmic stays out of the app's:
+`cargo build --release --locked -p orbit-tape-applet`. The panel starts it
+from its `.desktop` entry, so it needs the `.deb` (or
+`packaging/linux/io.github.atraxsrc.OrbitTape.Applet.desktop` copied to
+`/usr/share/applications/` and the binary on the panel's `PATH`).
 
 `rust-toolchain.toml` pins the Rust version; rustup installs it on the first
 build. To build the `.deb` yourself: `scripts/package-deb.sh` (installs
