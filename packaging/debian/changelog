@@ -1,3 +1,13 @@
+orbit-tape (0.13.13-1) unstable; urgency=medium
+
+  * Panel applet and tray icon: Open Orbit Tape is offered while the app
+    runs too, and brings its window to the front (unminimized) instead of
+    starting a second copy. Close Orbit Tape stays next to it.
+  * New alerts, drawn on a chart or made by Claude without a channel, go to
+    the desktop and the phone once an ntfy topic is set.
+
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Tue, 08 Dec 2026 12:00:00 +0100
+
 orbit-tape (0.13.12-1) unstable; urgency=medium
 
   * Panel applet for COSMIC (orbit-tape-applet): add Orbit Tape in

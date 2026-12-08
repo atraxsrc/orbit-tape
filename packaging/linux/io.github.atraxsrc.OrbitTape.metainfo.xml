@@ -57,6 +57,12 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.13.13" date="2026-12-08">
+      <description>
+        <p>Open Orbit Tape in the panel brings the running window to the
+        front. New alerts also go to the phone once ntfy is set up.</p>
+      </description>
+    </release>
     <release version="0.13.12" date="2026-12-08">
       <description>
         <p>A COSMIC panel applet shows unread alerts and the latest daily
