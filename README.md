@@ -149,7 +149,8 @@ What is COSMIC-specific today:
   Applets → Add applet, then drag it to any place in the panel. It shows the
   candles in the panel's icon color with an accent dot while fired alerts or
   daily reports are unread; a click opens a popup with the latest alerts and
-  report, Open or Close Orbit Tape, and Mark all read. While it runs, the
+  report, Open Orbit Tape (starts it, or brings its window to the front),
+  Close Orbit Tape while it runs, and Mark all read. While it runs, the
   watcher's tray icon hides, so Orbit Tape shows once.
 
 Planned:

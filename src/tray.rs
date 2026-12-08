@@ -181,23 +181,34 @@ impl ksni::Tray for Tray {
         }
         items.push(MenuItem::Separator);
 
-        items.push(if shown.app_open {
-            StandardItem {
-                label: "Close Orbit Tape".to_owned(),
-                icon_name: "window-close".to_owned(),
-                activate: Box::new(|_: &mut Self| close_app()),
-                ..Default::default()
-            }
-            .into()
-        } else {
+        // Open starts the app, or brings its window to the front while it
+        // runs.
+        items.push(
             StandardItem {
                 label: "Open Orbit Tape".to_owned(),
                 icon_name: crate::APP_ID.to_owned(),
-                activate: Box::new(|_: &mut Self| open_app()),
+                activate: Box::new(|state: &mut Self| {
+                    if state.shown.inbox.app_open {
+                        show_app();
+                    } else {
+                        open_app();
+                    }
+                }),
                 ..Default::default()
             }
-            .into()
-        });
+            .into(),
+        );
+        if shown.app_open {
+            items.push(
+                StandardItem {
+                    label: "Close Orbit Tape".to_owned(),
+                    icon_name: "window-close".to_owned(),
+                    activate: Box::new(|_: &mut Self| close_app()),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
         items.push(
             StandardItem {
                 label: "Mark all read".to_owned(),
@@ -223,6 +234,15 @@ fn open_report(path: &Path) {
 fn close_app() {
     if let Err(error) = data::request_app_close() {
         log::warn!("tray icon: could not ask the app to close: {error}");
+    }
+}
+
+/// Asks the running app to bring its window to the front. A tray menu
+/// click comes with no activation token, so on Wayland the window asks
+/// for attention instead.
+fn show_app() {
+    if let Err(error) = data::request_app_show(None) {
+        log::warn!("tray icon: could not ask the app to show its window: {error}");
     }
 }
 

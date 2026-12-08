@@ -120,6 +120,8 @@ struct Applet {
 #[derive(Debug, Clone)]
 enum Launch {
     App,
+    /// Brings the running app's window to the front.
+    ShowApp,
     Report(PathBuf),
 }
 
@@ -297,16 +299,21 @@ impl cosmic::Application for Applet {
         }
         content = content.push(separator());
 
-        content = content
-            .push(if inbox.app_open {
-                menu_button(text::body("Close Orbit Tape")).on_press(Message::CloseApp)
-            } else {
-                menu_button(text::body("Open Orbit Tape")).on_press(Message::Launch(Launch::App))
-            })
-            .push(
-                menu_button(text::body("Mark all read"))
-                    .on_press_maybe(inbox.unread().then_some(Message::MarkAllRead)),
-            );
+        // Open starts the app, or brings its window to the front while it
+        // runs.
+        let open = if inbox.app_open {
+            Launch::ShowApp
+        } else {
+            Launch::App
+        };
+        let open = menu_button(text::body("Open Orbit Tape")).on_press(Message::Launch(open));
+        let close = inbox
+            .app_open
+            .then(|| menu_button(text::body("Close Orbit Tape")).on_press(Message::CloseApp));
+        content = content.push(open).push_maybe(close).push(
+            menu_button(text::body("Mark all read"))
+                .on_press_maybe(inbox.unread().then_some(Message::MarkAllRead)),
+        );
 
         self.core
             .applet
@@ -399,7 +406,7 @@ impl Applet {
 impl Launch {
     fn app_id(&self) -> &'static str {
         match self {
-            Launch::App => ORBIT_TAPE_ID,
+            Launch::App | Launch::ShowApp => ORBIT_TAPE_ID,
             Launch::Report(_) => APP_ID,
         }
     }
@@ -408,6 +415,8 @@ impl Launch {
     fn start(&self, token: Option<&str>) {
         let result = match self {
             Launch::App => spawn(Command::new(app_binary()), token),
+            // The app hands the token to the compositor for its window.
+            Launch::ShowApp => data::request_app_show(token),
             // The opener the app and the tray icon use (xdg-open), or the
             // next one when it is missing.
             Launch::Report(path) => {
@@ -434,6 +443,7 @@ impl fmt::Display for Launch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Launch::App => write!(f, "Orbit Tape"),
+            Launch::ShowApp => write!(f, "the Orbit Tape window"),
             Launch::Report(path) => write!(f, "the report {}", path.display()),
         }
     }
