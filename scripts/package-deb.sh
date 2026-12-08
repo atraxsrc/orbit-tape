@@ -8,4 +8,7 @@ if ! command -v cargo-deb >/dev/null 2>&1; then
 fi
 
 cargo build --release --locked -p orbit-tape -p orbit-tape-indicator-engine --bins
+# The panel applet in a build of its own, so libcosmic's feature choices
+# for crates it shares with the app stay out of the app.
+cargo build --release --locked -p orbit-tape-applet
 cargo deb --no-build --locked "$@"

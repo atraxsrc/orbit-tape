@@ -1,0 +1,14 @@
+[Desktop Entry]
+Name=Orbit Tape
+Comment=Unread alerts and daily reports
+Type=Application
+Exec=orbit-tape-applet
+Terminal=false
+Categories=COSMIC;
+Keywords=COSMIC;Applet;Crypto;Alerts;Trading;
+Icon=io.github.atraxsrc.OrbitTape
+NoDisplay=true
+X-CosmicApplet=true
+X-CosmicShrinkable=true
+X-CosmicHoverPopup=Auto
+X-OverflowPriority=10

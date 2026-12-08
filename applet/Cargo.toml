@@ -1,0 +1,36 @@
+[package]
+name = "orbit-tape-applet"
+description = "COSMIC panel applet for Orbit Tape: unread alerts and daily reports"
+version.workspace = true
+authors.workspace = true
+license = "GPL-3.0-or-later"
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[dependencies]
+data.workspace = true
+log.workspace = true
+fern = "0.7.1"
+open = "5.3.5"
+
+# Not on crates.io. The commit is pinned in Cargo.lock, not here: other
+# COSMIC crates (cosmic-panel-config) name this same URL, and a `rev` here
+# would pull in a second libcosmic. The lock holds the commits that COSMIC
+# 1.12's own applets are built with (cosmic-applets 1.12.0's Cargo.lock),
+# for libcosmic, cosmic-panel-config, cosmic-settings-config and
+# cosmic-client-toolkit; move them together with
+# `cargo update -p <crate> --precise <commit>`. Build this crate on its own
+# (`cargo build -p orbit-tape-applet`), so libcosmic's feature choices for
+# shared crates stay out of the app's build.
+[dependencies.libcosmic]
+git = "https://github.com/pop-os/libcosmic"
+default-features = false
+# The features COSMIC's own applets use, minus the ones for apps.
+features = ["applet", "applet-token", "dbus-config", "multi-window", "tokio", "wayland", "winit"]
+
+[dev-dependencies]
+# Renders the panel icon in tests, to compare it with the tray icon's shape.
+# Already in the tree through libcosmic.
+resvg = { version = "0.45", default-features = false }

@@ -4,25 +4,22 @@
 //! interface text tint, like the panel's own icons), with a dot in
 //! the accent color while fired alerts or daily reports are unread. The
 //! menu lists the latest alerts and report, opens or closes the app and
-//! marks them read. Everything comes from the files the app shares
-//! (`alert-history.json`, the reports folder, `reports-seen.json`), so the
-//! tray and the app's sidebar badges stay in step. The theme and the files are read again every 2 seconds.
+//! marks them read. What it shows comes from [`data::inbox`], like the
+//! COSMIC panel applet (`orbit-tape-applet`). While that applet runs, the
+//! icon hides, so the panel shows Orbit Tape once; it comes back when the
+//! applet is removed. The theme and the files are read again every 2
+//! seconds.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
-use chrono::NaiveDate;
-use data::config::alert_history::{AlertHistory, FiredAlert};
+use data::candle_icon::{self, BOX, DOT, FILL};
 use data::config::cosmic::TrayColors;
-use data::config::shared_file;
+use data::inbox::{self, Inbox};
 use iced_core::Color;
 use ksni::blocking::TrayMethods;
 
 const POLL: Duration = Duration::from_secs(2);
-/// Fired alerts listed in the menu.
-const MENU_ALERTS: usize = 5;
-/// Characters of the report headline in the menu.
-const HEADLINE_CHARS: usize = 60;
 /// Icon sizes offered to the panel, in pixels.
 const ICON_SIZES: [i32; 6] = [16, 22, 24, 32, 48, 64];
 
@@ -38,125 +35,61 @@ pub fn start() {
 }
 
 fn run() {
-    let mut reader = Reader::default();
-    let tray = Tray {
-        shown: reader.read(),
-    };
-    // The watcher starts at login, maybe before the panel: wait for it
-    // instead of giving up.
-    let handle = match tray.assume_sni_available(true).spawn() {
-        Ok(handle) => handle,
-        Err(error) => {
-            log::warn!("tray icon not shown: {error}");
-            return;
-        }
-    };
-    log::info!("tray icon started");
+    let mut reader = inbox::Reader::default();
+    let mut tray: Option<ksni::blocking::Handle<Tray>> = None;
     loop {
-        std::thread::sleep(POLL);
-        let shown = reader.read();
-        let alive = handle.update(|tray| {
-            if tray.shown != shown {
-                tray.shown = shown;
+        if inbox::applet_is_running() {
+            if let Some(handle) = tray.take() {
+                handle.shutdown().wait();
+                log::info!("tray icon hidden: the Orbit Tape panel applet shows it");
             }
-        });
-        if alive.is_none() {
-            log::warn!("tray icon stopped");
-            return;
+        } else {
+            let shown = Shown {
+                colors: theme_colors(),
+                inbox: reader.read(),
+            };
+            match &tray {
+                Some(handle) => {
+                    let alive = handle.update(|tray| {
+                        if tray.shown != shown {
+                            tray.shown = shown;
+                        }
+                    });
+                    if alive.is_none() {
+                        log::warn!("tray icon stopped");
+                        return;
+                    }
+                }
+                // The watcher starts at login, maybe before the panel: wait
+                // for it instead of giving up.
+                None => match (Tray { shown }).assume_sni_available(true).spawn() {
+                    Ok(handle) => {
+                        log::info!("tray icon started");
+                        tray = Some(handle);
+                    }
+                    Err(error) => {
+                        log::warn!("tray icon not shown: {error}");
+                        return;
+                    }
+                },
+            }
         }
+        std::thread::sleep(POLL);
     }
 }
 
 /// What the tray shows.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 struct Shown {
     /// `None` when the COSMIC theme can't be read.
     colors: Option<TrayColors>,
-    unread_alerts: usize,
-    /// Newest first, at most [`MENU_ALERTS`].
-    alerts: Vec<FiredAlert>,
-    unread_reports: usize,
-    /// Latest change of any report, ms since the Unix epoch.
-    reports_changed_ms: u64,
-    latest_report: Option<LatestReport>,
-    app_open: bool,
+    inbox: Inbox,
 }
 
-impl Shown {
-    fn unread(&self) -> bool {
-        self.unread_alerts > 0 || self.unread_reports > 0
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct LatestReport {
-    date: NaiveDate,
-    path: PathBuf,
-    modified_ms: u64,
-    headline: String,
-}
-
-/// Reads [`Shown`], parsing the alert history and the newest report only
-/// when they changed.
-#[derive(Default)]
-struct Reader {
-    history_stamp: Option<(std::time::SystemTime, u64)>,
-    history: Option<(usize, Vec<FiredAlert>)>,
-    latest_report: Option<LatestReport>,
-}
-
-impl Reader {
-    fn read(&mut self) -> Shown {
-        let colors = match TrayColors::load() {
-            Ok(colors) => Some(colors),
-            Err(error) => {
-                log::debug!("tray icon: COSMIC theme not read: {error}");
-                None
-            }
-        };
-
-        let stamp = shared_file::modified(&AlertHistory::path());
-        if self.history.is_none() || stamp != self.history_stamp {
-            self.history_stamp = stamp;
-            let history = AlertHistory::load();
-            self.history = Some((
-                history.unread(),
-                history.entries().take(MENU_ALERTS).cloned().collect(),
-            ));
-        }
-        let (unread_alerts, alerts) = self.history.clone().unwrap_or_default();
-
-        let files = data::reports::list_in(&data::reports::dir());
-        let seen_ms = data::reports::seen_ms();
-        self.latest_report = files.first().map(|file| match &self.latest_report {
-            Some(known) if known.path == file.path && known.modified_ms == file.modified_ms => {
-                known.clone()
-            }
-            _ => LatestReport {
-                date: file.date,
-                path: file.path.clone(),
-                modified_ms: file.modified_ms,
-                headline: std::fs::read_to_string(&file.path)
-                    .map(|text| data::reports::headline(&text, HEADLINE_CHARS))
-                    .unwrap_or_default(),
-            },
-        });
-
-        Shown {
-            colors,
-            unread_alerts,
-            alerts,
-            unread_reports: data::reports::unread(&files, seen_ms),
-            reports_changed_ms: data::reports::last_change_ms(&files),
-            latest_report: self.latest_report.clone(),
-            app_open: app_is_open(),
-        }
-    }
-}
-
-/// The app window holds the `app.lock` lock while it runs.
-fn app_is_open() -> bool {
-    matches!(shared_file::try_lock(&data::app_running_path()), Ok(None))
+fn theme_colors() -> Option<TrayColors> {
+    TrayColors::load()
+        .map_err(|error| log::debug!("tray icon: COSMIC theme not read: {error}"))
+        .ok()
 }
 
 struct Tray {
@@ -165,16 +98,7 @@ struct Tray {
 
 impl Tray {
     fn mark_all_read(&mut self) {
-        if let Err(error) = AlertHistory::mark_read_saved() {
-            log::warn!("tray icon: could not mark the alerts read: {error}");
-        } else {
-            self.shown.unread_alerts = 0;
-        }
-        if let Err(error) = data::reports::mark_seen(self.shown.reports_changed_ms) {
-            log::warn!("tray icon: could not mark the reports read: {error}");
-        } else {
-            self.shown.unread_reports = 0;
-        }
+        self.shown.inbox.mark_all_read();
     }
 }
 
@@ -192,7 +116,7 @@ impl ksni::Tray for Tray {
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         let colors = self.shown.colors.unwrap_or(FALLBACK_COLORS);
-        let unread = self.shown.unread();
+        let unread = self.shown.inbox.unread();
         ICON_SIZES
             .iter()
             .map(|&size| icon(size, colors, unread))
@@ -202,7 +126,7 @@ impl ksni::Tray for Tray {
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
             title: "Orbit Tape".to_owned(),
-            description: summary(&self.shown),
+            description: self.shown.inbox.summary(),
             ..Default::default()
         }
     }
@@ -218,22 +142,23 @@ impl ksni::Tray for Tray {
             }
             .into()
         };
+        let shown = &self.shown.inbox;
 
-        let mut items = vec![label(summary(&self.shown)), MenuItem::Separator];
+        let mut items = vec![label(shown.summary()), MenuItem::Separator];
 
-        if self.shown.alerts.is_empty() {
+        if shown.alerts.is_empty() {
             items.push(label("No alerts have fired yet".to_owned()));
         } else {
-            for (index, alert) in self.shown.alerts.iter().enumerate() {
-                items.push(label(alert_line(alert, index < self.shown.unread_alerts)));
+            for (index, alert) in shown.alerts.iter().enumerate() {
+                items.push(label(inbox::alert_line(alert, shown.alert_unread(index))));
             }
         }
         items.push(MenuItem::Separator);
 
-        match &self.shown.latest_report {
+        match &shown.latest_report {
             Some(report) => {
                 let path = report.path.clone();
-                let unread = if self.shown.unread_reports > 0 {
+                let unread = if shown.unread_reports > 0 {
                     "\u{25CF} "
                 } else {
                     ""
@@ -256,7 +181,7 @@ impl ksni::Tray for Tray {
         }
         items.push(MenuItem::Separator);
 
-        items.push(if self.shown.app_open {
+        items.push(if shown.app_open {
             StandardItem {
                 label: "Close Orbit Tape".to_owned(),
                 icon_name: "window-close".to_owned(),
@@ -276,7 +201,7 @@ impl ksni::Tray for Tray {
         items.push(
             StandardItem {
                 label: "Mark all read".to_owned(),
-                enabled: self.shown.unread(),
+                enabled: shown.unread(),
                 icon_name: "mail-mark-read".to_owned(),
                 activate: Box::new(Self::mark_all_read),
                 ..Default::default()
@@ -285,36 +210,6 @@ impl ksni::Tray for Tray {
         );
         items
     }
-}
-
-/// "2 unread alerts, 1 unread report", or "Nothing unread".
-fn summary(shown: &Shown) -> String {
-    let count = |n: usize, what: &str| {
-        let s = if n == 1 { "" } else { "s" };
-        format!("{n} unread {what}{s}")
-    };
-    match (shown.unread_alerts, shown.unread_reports) {
-        (0, 0) => "Nothing unread".to_owned(),
-        (alerts, 0) => count(alerts, "alert"),
-        (0, reports) => count(reports, "report"),
-        (alerts, reports) => format!("{}, {}", count(alerts, "alert"), count(reports, "report")),
-    }
-}
-
-/// "● BTCUSDT 1h  Crossed 100000  07 Dec 14:05".
-fn alert_line(alert: &FiredAlert, unread: bool) -> String {
-    let time = chrono::DateTime::from_timestamp_millis(alert.fired_at as i64)
-        .map(|time| {
-            time.with_timezone(&chrono::Local)
-                .format("%d %b %H:%M")
-                .to_string()
-        })
-        .unwrap_or_default();
-    let dot = if unread { "\u{25CF} " } else { "" };
-    format!(
-        "{dot}{} {}  {}  {time}",
-        alert.symbol, alert.basis, alert.condition
-    )
 }
 
 fn open_report(path: &Path) {
@@ -361,94 +256,16 @@ const FALLBACK_COLORS: TrayColors = TrayColors {
     accent: Color::from_rgb(0.949, 0.757, 0.306),
 };
 
-/// A rounded rectangle in the app icon's 512-unit space.
-struct RoundRect {
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    radius: f32,
-}
-
-impl RoundRect {
-    fn contains(&self, x: f32, y: f32) -> bool {
-        if x < self.x0 || x > self.x1 || y < self.y0 || y > self.y1 {
-            return false;
-        }
-        let r = self.radius;
-        let cx = x.clamp(self.x0 + r, self.x1 - r);
-        let cy = y.clamp(self.y0 + r, self.y1 - r);
-        (x - cx).powi(2) + (y - cy).powi(2) <= r * r
-    }
-}
-
-/// One candle of the app icon (assets/app-icon/orbit-tape.svg).
-struct Candle {
-    wick: RoundRect,
-    body: RoundRect,
-    /// Up candles are filled; the down candle is an outline, so it still
-    /// reads in one color.
-    up: bool,
-}
-
-/// Outline width of the down candle's body, in icon units.
-const OUTLINE: f32 = 22.0;
-
-fn candles() -> [Candle; 3] {
-    let candle = |x: f32, wick_top: f32, wick_bottom: f32, top: f32, height: f32, up| Candle {
-        wick: RoundRect {
-            x0: x - 9.0,
-            y0: wick_top - 9.0,
-            x1: x + 9.0,
-            y1: wick_bottom + 9.0,
-            radius: 9.0,
-        },
-        body: RoundRect {
-            x0: x - 32.0,
-            y0: top,
-            x1: x + 32.0,
-            y1: top + height,
-            radius: 12.0,
-        },
-        up,
-    };
-    [
-        candle(174.0, 206.0, 350.0, 232.0, 96.0, true),
-        candle(256.0, 160.0, 318.0, 182.0, 108.0, false),
-        candle(338.0, 118.0, 282.0, 138.0, 122.0, true),
-    ]
-}
-
-fn covered(candles: &[Candle], x: f32, y: f32) -> bool {
-    candles.iter().any(|candle| {
-        if candle.body.contains(x, y) {
-            if candle.up {
-                return true;
-            }
-            let hole = RoundRect {
-                x0: candle.body.x0 + OUTLINE,
-                y0: candle.body.y0 + OUTLINE,
-                x1: candle.body.x1 - OUTLINE,
-                y1: candle.body.y1 - OUTLINE,
-                radius: 4.0,
-            };
-            return !hole.contains(x, y);
-        }
-        candle.wick.contains(x, y)
-    })
-}
-
 /// The tray icon as ARGB32 pixels (network byte order), `size` square.
 fn icon(size: i32, colors: TrayColors, unread: bool) -> ksni::Icon {
     const SUPERSAMPLE: i32 = 4;
-    // Bounding box of the candles in icon units, centered with a margin.
-    const BOX: (f32, f32, f32, f32) = (133.0, 109.0, 246.0, 250.0);
-    let candles = candles();
+    let candles = candle_icon::candles();
     let side = size as f32;
-    let scale = BOX.2.max(BOX.3) / (side * 0.92);
+    // The candles' box, centered with a margin.
+    let scale = BOX.2.max(BOX.3) / (side * FILL);
     let origin_x = BOX.0 - (side * scale - BOX.2) / 2.0;
     let origin_y = BOX.1 - (side * scale - BOX.3) / 2.0;
-    let (dot_x, dot_y, dot_r) = (side * 0.8, side * 0.2, side * 0.2);
+    let (dot_x, dot_y, dot_r) = (side * DOT.0, side * DOT.1, side * DOT.2);
 
     let mut data = Vec::with_capacity((size * size * 4) as usize);
     for py in 0..size {
@@ -458,7 +275,8 @@ fn icon(size: i32, colors: TrayColors, unread: bool) -> ksni::Icon {
                 for sx in 0..SUPERSAMPLE {
                     let fx = px as f32 + (sx as f32 + 0.5) / SUPERSAMPLE as f32;
                     let fy = py as f32 + (sy as f32 + 0.5) / SUPERSAMPLE as f32;
-                    if covered(&candles, origin_x + fx * scale, origin_y + fy * scale) {
+                    if candle_icon::covered(&candles, origin_x + fx * scale, origin_y + fy * scale)
+                    {
                         hits += 1;
                     }
                 }
@@ -520,30 +338,5 @@ mod tests {
         assert_ne!(pixel(&read, 25, 6), [255, 255, 0, 0]);
         // Corners stay clear.
         assert_eq!(pixel(&read, 0, 31)[0], 0);
-    }
-
-    #[test]
-    fn down_candle_is_hollow() {
-        let candles = candles();
-        // Middle of each body.
-        assert!(covered(&candles, 174.0, 280.0));
-        assert!(!covered(&candles, 256.0, 236.0));
-        assert!(covered(&candles, 226.0, 236.0));
-        assert!(covered(&candles, 338.0, 200.0));
-    }
-
-    #[test]
-    fn summary_counts_alerts_and_reports() {
-        let shown = |unread_alerts, unread_reports| Shown {
-            unread_alerts,
-            unread_reports,
-            ..Default::default()
-        };
-        assert_eq!(summary(&shown(0, 0)), "Nothing unread");
-        assert_eq!(summary(&shown(1, 0)), "1 unread alert");
-        assert_eq!(summary(&shown(0, 2)), "2 unread reports");
-        assert_eq!(summary(&shown(3, 1)), "3 unread alerts, 1 unread report");
-        assert!(!shown(0, 0).unread());
-        assert!(shown(0, 1).unread());
     }
 }

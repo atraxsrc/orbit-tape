@@ -23,6 +23,8 @@ and takes over when the app quits.
 
 It also shows an icon in the panel's tray: a dot while fired alerts or daily
 reports are unread, and a menu with the latest ones. --no-tray leaves it out.
+On COSMIC the Orbit Tape panel applet (Settings > Desktop > Panel > Applets)
+shows the same, and the tray icon hides while the applet runs.
 
 To run it in the background from login:
   systemctl --user enable --now orbit-tape-watch.service

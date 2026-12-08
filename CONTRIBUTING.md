@@ -26,7 +26,7 @@ instead, see [SECURITY.md](SECURITY.md).
 Build dependencies on Pop!_OS / Ubuntu:
 
 ```sh
-sudo apt install build-essential pkg-config libasound2-dev git curl
+sudo apt install build-essential pkg-config libasound2-dev libxkbcommon-dev git curl
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # Rust via rustup
 ```
 

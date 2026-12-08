@@ -11,10 +11,16 @@ chart and indicator work. Based on upstream 0.9.0 (commit `bc545fc`).
 | `orbit-tape-data` | `data/` | Persisted state, layouts, theme palette, chart models, indicator host |
 | `orbit-tape-exchange` | `exchange/` | Exchange adapters (REST + WebSocket), market types |
 | `orbit-tape-indicator-engine` | `indicator-engine/` | Compiler and runtime for `.ind` indicator scripts (Apache-2.0) |
+| `orbit-tape-applet` | `applet/` | COSMIC panel applet (libcosmic): unread alerts and daily reports |
 
 - iced **0.14.0** from crates.io (features: `wgpu`, `canvas`, `advanced`,
   `wayland`, ...). Not a fork, so libcosmic (which ships its own iced fork) cannot
-  simply be dropped in.
+  simply be dropped in. The panel applet is a separate binary on libcosmic and
+  its iced fork; both iced trees sit side by side in `Cargo.lock`. libcosmic is
+  a git dependency whose commit is pinned in `Cargo.lock` (the one COSMIC
+  1.12's own applets use, see `applet/Cargo.toml`), and the applet is built
+  on its own (`-p orbit-tape-applet`) so its feature choices for shared crates
+  stay out of the app.
 - Toolchain pinned to Rust 1.95.0 (`rust-toolchain.toml`), edition 2024.
 
 ## App shell
@@ -144,6 +150,21 @@ starting over.
   syncs each chart's lines and the store both ways every alert poll, and the
   app applies the returned `StoreEdit`s. The app reloads `alerts.json` and the
   history when their mtime changes.
+
+## Panel icons (fork)
+
+- Two ways to show Orbit Tape in the panel: the tray icon of `orbit-tape
+  watch` (`src/tray.rs`, a StatusNotifierItem through `ksni`, inside COSMIC's
+  Notifications Tray) and the COSMIC panel applet (`applet/`, its own entry in
+  the panel's applet list, so it can be placed anywhere).
+- Both show the same: `data::inbox` reads the latest fired alerts, the latest
+  report, the unread counts and whether the app is open (`app.lock`) from the
+  shared files every 2 seconds, and marks all read. `data::candle_icon` is the
+  icon's shape; the tray rasterizes it, the applet renders it as a symbolic
+  SVG the panel tints (a test compares the two).
+- The applet holds a shared lock on `applet.lock` while it runs (shared, so
+  applets on several panels or screens can all hold it); the tray hides while
+  the lock is held and comes back when the applet is removed.
 
 ## Daily routine (fork)
 

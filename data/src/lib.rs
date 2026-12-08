@@ -1,7 +1,9 @@
 pub mod aggr;
 pub mod audio;
+pub mod candle_icon;
 pub mod chart;
 pub mod config;
+pub mod inbox;
 pub mod indicator_updates;
 pub mod layout;
 pub mod log;
@@ -47,6 +49,15 @@ pub const APP_RUNNING_PATH: &str = "app";
 
 pub fn app_running_path() -> PathBuf {
     data_path(Some(APP_RUNNING_PATH))
+}
+
+/// The COSMIC panel applet holds a shared lock on this file (`applet.lock`)
+/// while it runs, so the tray icon can hide meanwhile. Shared, so the
+/// applets of several panels or screens can all hold it.
+pub const APPLET_RUNNING_PATH: &str = "applet";
+
+pub fn applet_running_path() -> PathBuf {
+    data_path(Some(APPLET_RUNNING_PATH))
 }
 
 /// The panel tray icon's "Close Orbit Tape" writes this file; the app checks
