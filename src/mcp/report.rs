@@ -84,7 +84,8 @@ needed.
    - Then \"SPOT:\" with one line (price, vs the reference price, next level \
 below and its distance, RSI 1D and 1W, vs SMA200 1W, next monthly buy and how \
 many are done, lump-sum parts left), or on a SPOT ZONE day the zone reasons: \
-which buy, the amount, and what to do.
+which buy, the amount, and what to do. When a buy level was crossed in the \
+last 24 h and price is back above it, say so with the 24 h low.
    - If nothing is LIVE, WATCH, FLIP-WATCH, COUNTER-TREND or SPOT ZONE, reply \
 with the ANALYST lines and then only three lines: \"No Roman Setup trades \
 near a level today.\", BTC's flip level with its distance, and the one-line \
