@@ -57,6 +57,12 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.13.14" date="2026-12-09">
+      <description>
+        <p>The daily report no longer sets a bias-flip alert that price has
+        already passed; it says the flip waits for the 12H close.</p>
+      </description>
+    </release>
     <release version="0.13.13" date="2026-12-08">
       <description>
         <p>Open Orbit Tape in the panel brings the running window to the

@@ -1,3 +1,12 @@
+orbit-tape (0.13.14-1) unstable; urgency=medium
+
+  * Daily routine: a 12H bias-flip level the last hourly close is already
+    past is marked past and gets no alert, since a cross alert there could
+    not fire before the 12H close decides the flip. The report says the
+    flip waits for the 12H close instead.
+
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Wed, 09 Dec 2026 12:00:00 +0100
+
 orbit-tape (0.13.13-1) unstable; urgency=medium
 
   * Panel applet and tray icon: Open Orbit Tape is offered while the app
