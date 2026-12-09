@@ -43,7 +43,8 @@ one-line note). Duplicates of recent calls are skipped by the tool.
 Start directly with the report: no preface, no line about what you are \
 doing or have done:
    - One line on the market regime: BTC and ETH 12H bias, daily RSI and week %, \
-plus BTC's and ETH's bias-flip levels with their distance.
+plus BTC's and ETH's bias-flip levels with their distance (or that price is \
+already past one, waiting for the 12H close).
    - \"ANALYST:\" at most 6 short lines, one idea each, no more than about \
 25 words a line, your own read as an experienced analyst, \
 built only on the tool numbers: (a) BTC's cycle position from btc_cycle: \
@@ -73,7 +74,9 @@ the same Context line. Any others in one line: \
 \"Also LIVE: <pair> <direction>, ...\". Then RAN pairs in one line (\"Ran, \
 skip: <pair> <direction>, ...\"). Then WATCH pairs (direction, primary level \
 with its name, e.g. bear-slot breaker, and distance %), then FLIP-WATCH pairs \
-(flip level and distance), then COUNTER-TREND notes (entry after the next 1H MSS that way, \
+(flip level and distance; when its flip has past true, say price is already \
+above or below it on the hourly close and the flip waits for the next 12H \
+close at 00:00 or 12:00 UTC), then COUNTER-TREND notes (entry after the next 1H MSS that way, \
 stop, target, at the plan's counter-trend risk; never call one the main \
 trade). If more LIVE setups point the same way than the plan's \
 max_correlated, say so. Say which alerts you created, or that none were \

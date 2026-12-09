@@ -491,6 +491,49 @@ fn a_watch_alert_inside_the_zone_waits_at_the_near_edge() {
 }
 
 #[test]
+fn no_flip_alert_once_price_is_past_the_flip_level() {
+    // Bearish, flips bullish on a 12H close above 101.
+    let mut input = setups::CoinInput {
+        close: 100.0,
+        atr: Some(2.0),
+        high_24h: Some(101.0),
+        low_24h: Some(98.0),
+        high_1m: Some(110.0),
+        low_1m: Some(90.0),
+        values: BTreeMap::new(),
+    };
+    for (name, value) in [
+        ("x_bias", -1.0),
+        ("x_bullFlip", 101.0),
+        ("x_tapDnAgo", 30.0),
+        ("x_ctArm", 0.0),
+    ] {
+        input.values.insert(name.to_owned(), Some(value));
+    }
+    let rules = setups::Rules {
+        max_stop_pct: 5.0,
+        leverage: 5.0,
+        risk_pct: 0.5,
+        counter_trend_risk_pct: 0.25,
+    };
+    let precision = Precision::of(&fixture_info());
+    // Below the level: the alert waits for the cross.
+    let setup = input.setup(&rules);
+    assert!(setup.statuses.contains(&setups::Status::FlipWatch));
+    let alerts = ready_alerts("TEST", &setup, precision);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert_eq!(alerts[0]["kind"], "flip");
+    assert_eq!(alerts[0]["condition"], "crosses_above");
+
+    // An hourly close above it: still FLIP-WATCH, but no alert that cannot fire.
+    input.close = 102.0;
+    let setup = input.setup(&rules);
+    assert!(setup.statuses.contains(&setups::Status::FlipWatch));
+    assert!(setup.flip.as_ref().unwrap().past);
+    assert!(ready_alerts("TEST", &setup, precision).is_empty());
+}
+
+#[test]
 fn calls_are_recorded_once_and_graded() {
     let dir = crate::mcp::tests::temp_dir("journal");
     let server = crate::mcp::tests::server_with(

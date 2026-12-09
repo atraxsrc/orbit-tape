@@ -119,6 +119,10 @@ pub struct Flip {
     pub to: &'static str,
     pub level: f64,
     pub distance_pct: f64,
+    /// The last 1h close is already beyond the level, the way it flips: the
+    /// bias flips only if a 12H close is there too, and a cross alert at the
+    /// level would not fire.
+    pub past: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -353,10 +357,15 @@ impl CoinInput {
             1 => ("bearish", self.value("x_bearFlip")?),
             _ => return None,
         };
+        let past = match to {
+            "bullish" => self.close > level,
+            _ => self.close < level,
+        };
         Some(Flip {
             to,
             level,
             distance_pct: pct(self.close, level),
+            past,
         })
     }
 
@@ -755,6 +764,7 @@ mod tests {
         let flip = input.flip(-1).unwrap();
         assert_eq!(flip.to, "bullish");
         assert!(near(flip.distance_pct, 6.0));
+        assert!(!flip.past);
         assert!(!input.setup(&RULES).statuses.contains(&Status::FlipWatch));
         set(&mut input, "x_bullFlip", Some(102.5));
         assert!(input.setup(&RULES).statuses.contains(&Status::FlipWatch));
@@ -762,6 +772,22 @@ mod tests {
         set(&mut input, "x_bearFlip", Some(97.0));
         assert_eq!(input.flip(1).unwrap().to, "bearish");
         assert_eq!(input.flip(0), None);
+    }
+
+    #[test]
+    fn flip_level_already_crossed_on_the_hourly_close_is_past() {
+        let mut input = bearish();
+        // Close 100, a bearish bias that flips above 98.5: price is through.
+        set(&mut input, "x_bullFlip", Some(98.5));
+        let flip = input.flip(-1).unwrap();
+        assert!(flip.past);
+        assert!(near(flip.distance_pct, 1.5));
+        assert!(input.setup(&RULES).statuses.contains(&Status::FlipWatch));
+        // A bullish bias flips below x_bearFlip.
+        set(&mut input, "x_bearFlip", Some(101.0));
+        assert!(input.flip(1).unwrap().past);
+        set(&mut input, "x_bearFlip", Some(99.0));
+        assert!(!input.flip(1).unwrap().past);
     }
 
     #[test]
