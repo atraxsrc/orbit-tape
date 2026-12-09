@@ -544,7 +544,7 @@ fn spot_rounded(value: &mut Json, precision: Precision) {
             for (key, value) in map.iter_mut() {
                 if let Some(number) = value.as_f64() {
                     let rounded = match key.as_str() {
-                        "close" | "price" | "reference_price" | "sma200_1w" => {
+                        "close" | "low_24h" | "price" | "reference_price" | "sma200_1w" => {
                             precision.price(number)
                         }
                         key if key.ends_with("_pct") || key.starts_with("rsi_") => {
@@ -818,7 +818,7 @@ impl OrbitTapeMcp {
     }
 
     #[tool(
-        description = "The plan's spot accumulation status on OKX spot (e.g. BTC-USDT), from closed candles: price, vs the plan's reference price (%), the next heads-up or unused buy level below price and its distance, RSI(14) 1D and 1W, vs SMA200 1W (%), monthly buys done (skipped dates do not count) and the next date, lump-sum parts with which are used and the amount left, and after the last monthly date the first-Monday buys that spread the unused parts. spot_zone is true on a monthly-buy day or when price is within the plan's zone % of (or below) an unused buy level; zone_reasons says why and what the plan says to do. Plan output, not advice."
+        description = "The plan's spot accumulation status on OKX spot (e.g. BTC-USDT), from closed candles: price, vs the plan's reference price (%), the next heads-up or unused buy level below price and its distance, RSI(14) 1D and 1W, vs SMA200 1W (%), monthly buys done (skipped dates do not count) and the next date, lump-sum parts with which are used and the amount left, and after the last monthly date the first-Monday buys that spread the unused parts. low_24h is the lowest low of the last 24 closed 1h bars. spot_zone is true on a monthly-buy day, when price is within the plan's zone % of (or below) an unused buy level, or when the last 24 h went through an unused buy level that price is back above (that part's crossed_24h); zone_reasons says why and what the plan says to do. Plan output, not advice."
     )]
     pub async fn spot_status(
         &self,
@@ -834,7 +834,7 @@ impl OrbitTapeMcp {
         let pair = spot_plan.symbol.clone();
         let candles = &self.candles;
         let (hours, days, weeks) = iced::futures::join!(
-            candles.spot_candles(pair.clone(), Timeframe::H1, 2),
+            candles.spot_candles(pair.clone(), Timeframe::H1, 24),
             candles.spot_candles(pair.clone(), Timeframe::D1, DAILY_BARS),
             candles.spot_candles(pair.clone(), Timeframe::W1, WEEKLY_BARS),
         );
@@ -844,6 +844,15 @@ impl OrbitTapeMcp {
             .last()
             .map(|kline| kline.close.to_f64())
             .ok_or("no candles")?;
+        // The last 24 h: a dip through a buy level that price has already
+        // left is still a SPOT ZONE.
+        let low_24h = hours
+            .klines
+            .iter()
+            .rev()
+            .take(24)
+            .map(|kline| kline.low.to_f64())
+            .reduce(f64::min);
         let day_closes = days.as_ref().map(closes).unwrap_or_default();
         let week_closes = weeks.as_ref().map(closes).unwrap_or_default();
         let mut notes = Vec::new();
@@ -861,6 +870,7 @@ impl OrbitTapeMcp {
             spot_plan,
             spot::Market {
                 close,
+                low_24h,
                 rsi_1d: math::rsi(&day_closes, RSI_LENGTH),
                 rsi_1w: math::rsi(&week_closes, RSI_LENGTH),
                 sma200_1w: math::sma(&week_closes, SMA_LENGTH),

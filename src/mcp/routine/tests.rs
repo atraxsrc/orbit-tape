@@ -201,6 +201,8 @@ fn spot_status_from_the_plan_and_spot_candles() {
     let out = status("2027-07-20");
     assert_eq!(out["pair"], "BTC-USDT");
     assert_eq!(out["close"], 95567.3);
+    let low = out["low_24h"].as_f64().unwrap();
+    assert!(low <= 95567.3, "{low}");
     assert_eq!(out["date"], "2027-07-20");
     assert_eq!(out["spot_zone"], false);
     assert_eq!(out["next_level_below"]["price"], 56000.0);
