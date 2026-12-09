@@ -1,3 +1,11 @@
+orbit-tape (0.13.15-1) unstable; urgency=medium
+
+  * Spot status: a dip through an unused buy level in the last 24 hours
+    counts as a SPOT ZONE even when price is back above it. The report
+    says the level was crossed and gives the 24 h low.
+
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Wed, 09 Dec 2026 20:00:00 +0100
+
 orbit-tape (0.13.14-1) unstable; urgency=medium
 
   * Daily routine: a 12H bias-flip level the last hourly close is already
