@@ -614,3 +614,93 @@ fn market_structure_reads_every_timeframe() {
     .unwrap_err();
     assert!(error.contains("1h, 4h, 1d or 1w"), "{error}");
 }
+
+#[test]
+fn a_12h_close_is_read_on_the_next_bars_opening_tick() {
+    let server = okx_server(crate::mcp::tests::paths());
+    let (_, roman) = server.roman().unwrap();
+    let full = crate::mcp::tests::csv_series(
+        OKX_BTC,
+        "BTC-USDT-SWAP",
+        okx_btc_info(),
+        Timeframe::H1,
+        6000,
+    )
+    .unwrap();
+    let config = crate::headless::indicator_config(&roman, &[]).unwrap();
+    const HTF_VALUES: [&str; 4] = ["x_bias", "x_bullFlip", "x_bearFlip", "x_fib50"];
+    let mut bars: Vec<BTreeMap<&str, Option<f64>>> = Vec::new();
+    crate::headless::run_closed(&roman, &config, full.ticker_info, &full.klines, |_, out| {
+        let value = |id: &str| {
+            let plot = out.plots.iter().find(|plot| plot.id == id).unwrap();
+            crate::mcp::number(&plot.value)
+        };
+        bars.push(HTF_VALUES.iter().map(|&id| (id, value(id))).collect());
+    })
+    .unwrap();
+    let biases: Vec<Option<f64>> = bars.iter().map(|bar| bar["x_bias"]).collect();
+    // The recording's last bias flip: on the first 1h bar of a 12H candle.
+    let flip = (1..biases.len())
+        .rev()
+        .find(|&i| biases[i] != biases[i - 1] && biases[i - 1].is_some_and(|bias| bias != 0.0))
+        .expect("the recording has a bias flip");
+    let flip_open = full.klines[flip].time.as_u64() as i64;
+    assert_eq!(flip_open % (12 * 3_600_000), 0);
+    let upto = |end: usize| Series {
+        instrument: full.instrument.clone(),
+        ticker_info: full.ticker_info,
+        klines: full.klines[..end].to_vec(),
+    };
+
+    // Ending on the bar that closes the 12H candle (23:00 or 11:00): its
+    // opening tick already has the new bias, an HTF MSS "now".
+    let read = server
+        .roman_values(&roman, "BTC", None, &upto(flip))
+        .unwrap();
+    assert_eq!(read.htf_close, Some(flip_open));
+    for id in HTF_VALUES {
+        assert_eq!(read.values[id], bars[flip][id], "{id}");
+    }
+    assert_ne!(biases[flip], biases[flip - 1]);
+    assert_eq!(read.values["x_htfMssAgo"], Some(0.0));
+
+    // One bar earlier no 12H candle closes: the old bias, no opening tick.
+    let read = server
+        .roman_values(&roman, "BTC", None, &upto(flip - 1))
+        .unwrap();
+    assert_eq!(read.htf_close, None);
+    assert_eq!(read.values["x_bias"], biases[flip - 1]);
+    assert!(read.values["x_htfMssAgo"].is_none_or(|ago| ago > 0.0));
+}
+
+#[test]
+fn bars_closed_after_the_run_cutoff_are_dropped() {
+    let hour = 3_600_000;
+    // Bars open at 0h, 1h, 2h, 3h; the run started during 3h-4h: the 3h bar
+    // closed after the start, even if a slow coin fetched it at 4h.
+    let hours = series(hour as u64, &[1.0, 2.0, 3.0, 4.0]);
+    let start = hours.klines[0].time.as_u64() as i64;
+    let trimmed = closed_by(hours, Timeframe::H1, start + 3 * hour);
+    assert_eq!(trimmed.klines.len(), 3);
+    assert_eq!(trimmed.klines.last().unwrap().close.to_f64(), 3.0);
+
+    // A daily bar is kept only once its whole day closed.
+    let days = series(24 * hour as u64, &[1.0, 2.0]);
+    let start = days.klines[0].time.as_u64() as i64;
+    assert_eq!(
+        closed_by(days.clone(), Timeframe::D1, start + 47 * hour)
+            .klines
+            .len(),
+        1
+    );
+    assert_eq!(
+        closed_by(days, Timeframe::D1, start + 48 * hour)
+            .klines
+            .len(),
+        2
+    );
+
+    let cutoff = run_cutoff();
+    assert_eq!(cutoff % hour, 0);
+    assert!(chrono::Utc::now().timestamp_millis() - cutoff < hour);
+}

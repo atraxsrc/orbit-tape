@@ -15,7 +15,7 @@ use super::{
 use crate::headless::{self, PerpExchange};
 use data::config::plan::Plan;
 use exchange::Timeframe;
-use indicator_engine::CompiledIndicator;
+use indicator_engine::{CompiledIndicator, IndicatorConfig, InputValue};
 use rmcp::{handler::server::wrapper::Parameters, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -118,6 +118,46 @@ pub struct StructureParams {
     pub timeframes: Option<Vec<String>>,
 }
 
+/// Roman Setup's x_* values for one coin, see [`OrbitTapeMcp::roman_values`].
+pub(crate) struct RomanRead {
+    pub values: BTreeMap<String, Option<f64>>,
+    /// When the newest closed bar ended an HTF candle: the time it closed
+    /// (Unix ms), read on the next bar's opening tick.
+    pub htf_close: Option<i64>,
+}
+
+const HOUR_MS: i64 = 3_600_000;
+
+/// The start of the current UTC hour (Unix ms). A multi-coin run takes it
+/// once and reads only bars closed by then, so every coin is on the same 1h
+/// bar even when the run crosses an hour.
+fn run_cutoff() -> i64 {
+    let now = chrono::Utc::now().timestamp_millis();
+    now - now.rem_euclid(HOUR_MS)
+}
+
+/// `series` without the bars that closed after `cutoff` (Unix ms).
+fn closed_by(mut series: Series, timeframe: Timeframe, cutoff: i64) -> Series {
+    let span = timeframe.to_milliseconds() as i64;
+    series
+        .klines
+        .retain(|kline| kline.time.as_u64() as i64 + span <= cutoff);
+    series
+}
+
+/// The value of Roman Setup's `htfTf` input in `config`.
+fn htf_timeframe(indicator: &CompiledIndicator, config: &IndicatorConfig) -> Option<String> {
+    let descriptor = indicator
+        .descriptor
+        .inputs
+        .iter()
+        .find(|input| input.id == "htfTf")?;
+    match config.value(descriptor) {
+        InputValue::String(timeframe) => Some(timeframe),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SnapshotParams {
     /// Coins, e.g. ["BTC", "ETH"]. Default: the plan's universe.
@@ -214,32 +254,66 @@ impl OrbitTapeMcp {
 
     /// Roman Setup on a coin's closed 1h candles with the plan's inputs for
     /// it: every x_* setup value of the newest closed bar by title.
+    ///
+    /// When that bar ends a candle of the indicator's HTF timeframe (the 23:00
+    /// and 11:00 bars for 12H), the indicator only takes the new HTF candle in
+    /// on the next bar. The values then come from that bar's opening tick
+    /// (see [`headless::run_closed_then_open_tick`]), the way TradingView shows
+    /// them at 00:00 / 12:00, with the `*Ago` bar counts moved back one so they
+    /// still count from the newest closed bar.
     pub(crate) fn roman_values(
         &self,
         indicator: &CompiledIndicator,
         coin: &str,
         plan: Option<&Plan>,
         series: &Series,
-    ) -> Result<BTreeMap<String, Option<f64>>, String> {
+    ) -> Result<RomanRead, String> {
         let inputs: Vec<(String, String)> = plan
             .map(|plan| plan.roman.inputs_for(coin).into_iter().collect())
             .unwrap_or_default();
         let config = indicator_config(indicator, &inputs)?;
-        let mut last = None;
-        headless::run_closed(
-            indicator,
-            &config,
-            series.ticker_info,
-            &series.klines,
-            |_, output| last = Some(output.clone()),
-        )?;
-        let output = last.ok_or("no candles")?;
-        Ok(output
+        let last_bar = series.klines.last().ok_or("no candles")?;
+        // Roman Setup runs on 1h bars here.
+        let next_open = last_bar.time.as_u64() as i64 + Timeframe::H1.to_milliseconds() as i64;
+        let htf_close = htf_timeframe(indicator, &config)
+            .and_then(|timeframe| indicator_engine::htf_closes_at(&timeframe, next_open))
+            .unwrap_or(false)
+            .then_some(next_open);
+        let output = match htf_close {
+            Some(next_open) => headless::run_closed_then_open_tick(
+                indicator,
+                &config,
+                series.ticker_info,
+                &series.klines,
+                next_open,
+                |_, _| {},
+            )?,
+            None => {
+                let mut last = None;
+                headless::run_closed(
+                    indicator,
+                    &config,
+                    series.ticker_info,
+                    &series.klines,
+                    |_, output| last = Some(output.clone()),
+                )?;
+                last.ok_or("no candles")?
+            }
+        };
+        let values = output
             .plots
             .iter()
             .filter(|plot| plot.id.starts_with("x_"))
-            .map(|plot| (plot.id.clone(), number(&plot.value)))
-            .collect())
+            .map(|plot| {
+                let value = number(&plot.value);
+                let value = match htf_close {
+                    Some(_) if plot.id.ends_with("Ago") => value.map(|ago| (ago - 1.0).max(0.0)),
+                    _ => value,
+                };
+                (plot.id.clone(), value)
+            })
+            .collect();
+        Ok(RomanRead { values, htf_close })
     }
 
     async fn coin_snapshot(
@@ -248,6 +322,7 @@ impl OrbitTapeMcp {
         coin: String,
         roman: &CompiledIndicator,
         plan: Option<&Plan>,
+        cutoff: i64,
     ) -> Result<Json, String> {
         let candles = &self.candles;
         let (hours, days, h4, weeks) = iced::futures::join!(
@@ -256,11 +331,17 @@ impl OrbitTapeMcp {
             candles.closed_candles(exchange, coin.clone(), Timeframe::H4, H4_BARS),
             candles.closed_candles(exchange, coin.clone(), Timeframe::W1, WEEKLY_BARS),
         );
-        let hours = hours?;
-        let days = days?;
+        let hours = closed_by(hours?, Timeframe::H1, cutoff);
+        let days = closed_by(days?, Timeframe::D1, cutoff);
+        let h4 = h4.map(|series| closed_by(series, Timeframe::H4, cutoff));
+        let weeks = weeks.map(|series| closed_by(series, Timeframe::W1, cutoff));
         let roman = self.roman_values(roman, &coin, plan, &hours)?;
         let snapshot = Snapshot::new(&hours, &days, h4.ok().as_ref(), weeks.ok().as_ref());
-        Ok(snapshot.to_json(&coin, &hours, roman))
+        let mut out = snapshot.to_json(&coin, &hours, roman.values);
+        if let Some(time) = roman.htf_close {
+            out["htf_close_on_open_tick_utc"] = json!(utc(time));
+        }
+        Ok(out)
     }
 }
 
@@ -271,14 +352,17 @@ impl OrbitTapeMcp {
         coin: String,
         roman: &CompiledIndicator,
         plan: &Plan,
+        cutoff: i64,
     ) -> Result<CoinSetup, String> {
         let candles = &self.candles;
         let (hours, days) = iced::futures::join!(
             candles.closed_candles(exchange, coin.clone(), Timeframe::H1, DEFAULT_RUN_BARS),
             candles.closed_candles(exchange, coin.clone(), Timeframe::D1, DAILY_BARS),
         );
-        let (hours, days) = (hours?, days?);
-        let values = self.roman_values(roman, &coin, Some(plan), &hours)?;
+        let hours = closed_by(hours?, Timeframe::H1, cutoff);
+        let days = closed_by(days?, Timeframe::D1, cutoff);
+        let roman = self.roman_values(roman, &coin, Some(plan), &hours)?;
+        let values = roman.values;
         let snapshot = Snapshot::new(&hours, &days, None, None);
         let input = setups::CoinInput {
             close: snapshot.close,
@@ -310,6 +394,9 @@ impl OrbitTapeMcp {
         out["symbol"] = json!(hours.instrument);
         out["close"] = json!(Precision::of(&hours.ticker_info).price(snapshot.close));
         out["as_of_bar_utc"] = json!(hours.klines.last().map(|k| utc(k.time.as_u64() as i64)));
+        if let Some(time) = roman.htf_close {
+            out["htf_close_on_open_tick_utc"] = json!(utc(time));
+        }
         out["atr_1d"] = json!(
             snapshot
                 .atr_1d
@@ -741,7 +828,7 @@ impl OrbitTapeMcp {
     }
 
     #[tool(
-        description = "Roman Setup (H12 bias, H1 execution) on every coin of the plan's universe (or the coins given) with the plan's inputs, and the routine's rules applied: the primary bias-aligned level (nearest resistance zone or broken level for a bearish bias, support for a bullish one, on the trade's side of price) and its distance %, entry (its near edge, or the broken level or 50% fib if nearer; the close when price is inside), stop beyond the area + 0.3 daily ATR, T1 (24h low/high) and T2 (1M low/high) with R multiples, notional and margin per $10 risked at the plan's max leverage. Each level has a name and role (e.g. bear-slot breaker (broken bear OB), support: a long from a bear slot is a broken bear order block). Statuses: LIVE (a tap on the bias side in the last 24 1h bars and a bias-aligned 1h MSS after it; the live list is ranked: closest to the entry, then best R to T2, then higher max leverage), RAN (triggered like LIVE but price is at or past T1 or further past the entry than the stop distance: not a trade now; ran says why), WATCH (within 5% of the primary level), FLIP-WATCH (within 3% of the 12H bias-flip level; past is true when the last 1h close is already beyond it and only the 12H close decides), COUNTER-TREND (armed after an HTF SFP against the bias: entry after the next 1h MSS, stop beyond the SFP wick + 0.2 ATR, counter-trend risk). Setups whose stop is over the plan's max stop % are skipped with the reason; so are counter-trend setups (counter_trend_skipped says why). Each coin's alerts list holds ready create_alert arguments (symbol, condition, price, message) for its WATCH level (at the zone's near edge while price is inside the zone) and its FLIP-WATCH flip level unless price is already past it. Script output, not advice."
+        description = "Roman Setup (H12 bias, H1 execution) on every coin of the plan's universe (or the coins given) with the plan's inputs, and the routine's rules applied: the primary bias-aligned level (nearest resistance zone or broken level for a bearish bias, support for a bullish one, on the trade's side of price) and its distance %, entry (its near edge, or the broken level or 50% fib if nearer; the close when price is inside), stop beyond the area + 0.3 daily ATR, T1 (24h low/high) and T2 (1M low/high) with R multiples, notional and margin per $10 risked at the plan's max leverage. Each level has a name and role (e.g. bear-slot breaker (broken bear OB), support: a long from a bear slot is a broken bear order block). Statuses: LIVE (a tap on the bias side in the last 24 1h bars and a bias-aligned 1h MSS after it; the live list is ranked: closest to the entry, then best R to T2, then higher max leverage), RAN (triggered like LIVE but price is at or past T1 or further past the entry than the stop distance: not a trade now; ran says why), WATCH (within 5% of the primary level), FLIP-WATCH (within 3% of the 12H bias-flip level; past is true when the last 1h close is already beyond it and only the 12H close decides), COUNTER-TREND (armed after an HTF SFP against the bias: entry after the next 1h MSS, stop beyond the SFP wick + 0.2 ATR, counter-trend risk). Setups whose stop is over the plan's max stop % are skipped with the reason; so are counter-trend setups (counter_trend_skipped says why). Each coin's alerts list holds ready create_alert arguments (symbol, condition, price, message) for its WATCH level (at the zone's near edge while price is inside the zone) and its FLIP-WATCH flip level unless price is already past it. In the hour after a 12H close (newest closed 1h bar 23:00 or 11:00 UTC) the bias, flip levels and zones already include that 12H candle, read on the next bar's opening tick like TradingView at 00:00 / 12:00; htf_close_on_open_tick_utc says so. Every coin is read on the same 1h bar: as_of_bar_utc, the last one closed when the run started. Script output, not advice."
     )]
     pub async fn roman_setups(
         &self,
@@ -751,11 +838,14 @@ impl OrbitTapeMcp {
         let plan = self.plan()?;
         let (exchange, coins) = self.universe(params.coins, None, Some(&plan))?;
         let (roman_path, roman) = self.roman()?;
+        let cutoff = run_cutoff();
         let results: Vec<(String, Result<CoinSetup, String>)> = iced::futures::stream::iter(coins)
             .map(|coin| {
                 let (roman, plan) = (&roman, &plan);
                 async move {
-                    let result = self.coin_setup(exchange, coin.clone(), roman, plan).await;
+                    let result = self
+                        .coin_setup(exchange, coin.clone(), roman, plan, cutoff)
+                        .await;
                     (coin, result)
                 }
             })
@@ -796,6 +886,7 @@ impl OrbitTapeMcp {
             json!({
                 "exchange": exchange_id(exchange),
                 "indicator": roman_path,
+                "as_of_bar_utc": utc(cutoff - HOUR_MS),
                 "live": live.iter().map(|(coin, _)| coin).collect::<Vec<_>>(),
                 "ran": group("RAN"),
                 "watch": group("WATCH"),
@@ -886,7 +977,7 @@ impl OrbitTapeMcp {
     }
 
     #[tool(
-        description = "BTC's 4-year cycle from closed candles: where the current cycle stands (days since the 2024-04-20 halving and since the all-time high, drawdown from the high, the lowest low since the high, weekly RSI(14), distance from the 200-week average, weeks closed under it) next to the completed cycles (2013-2015, 2017-2018, 2021-2022): halving to high and high to bottom in days, drawdown at the bottom, weekly RSI and 200-week distance at the bottom, the lowest weekly RSI, weeks closed under the average, and each one's values at the same number of days after its high as today (close vs the high, the low so far, whether its bottom was already in, how much further it fell and how many days later). if_this_cycle_matched gives the bottom price and date the current cycle would reach with that cycle's drawdown and timing; ranges sums them up. Past cycles come from a fixed Bitstamp BTC/USD weekly table, the current one from OKX BTC-USDT spot. History, not a forecast: three cycles are a small sample."
+        description = "BTC's 4-year cycle from closed candles: where the current cycle stands (days since the 2024-04-20 halving and since the all-time high, drawdown from the high, the lowest low since the high, weekly RSI(14), distance from the 200-week average, weeks closed under it; close, drawdown and the 200-week distance use the last closed 1h close, like spot_status) next to the completed cycles (2013-2015, 2017-2018, 2021-2022): halving to high and high to bottom in days, drawdown at the bottom, weekly RSI and 200-week distance at the bottom, the lowest weekly RSI, weeks closed under the average, and each one's values at the same number of days after its high as today (close vs the high, the low so far, whether its bottom was already in, how much further it fell and how many days later). if_this_cycle_matched gives the bottom price and date the current cycle would reach with that cycle's drawdown and timing; ranges sums them up. Past cycles come from a fixed Bitstamp BTC/USD weekly table, the current one from OKX BTC-USDT spot. History, not a forecast: three cycles are a small sample."
     )]
     pub async fn btc_cycle(&self) -> Result<String, String> {
         let today = chrono::Utc::now().date_naive();
@@ -895,11 +986,15 @@ impl OrbitTapeMcp {
         // for the 200-week average and a settled RSI.
         let daily = (today - halving).num_days().max(0) as usize + 8;
         let candles = &self.candles;
-        let (days, weeks) = iced::futures::join!(
+        let (days, weeks, hours) = iced::futures::join!(
             candles.spot_candles(CYCLE_PAIR.to_owned(), Timeframe::D1, daily),
             candles.spot_candles(CYCLE_PAIR.to_owned(), Timeframe::W1, CYCLE_WEEKLY_BARS),
+            candles.spot_candles(CYCLE_PAIR.to_owned(), Timeframe::H1, 2),
         );
         let (days, weeks) = (days?, weeks?);
+        // The last closed hour, like spot_status, so both give the same
+        // distance from the 200-week average.
+        let last_hour = hours.as_ref().ok().and_then(|hours| hours.klines.last());
         let bars = |series: &Series| -> Vec<cycle::Bar> {
             series
                 .klines
@@ -916,7 +1011,11 @@ impl OrbitTapeMcp {
                 .collect()
         };
         let week_bars = bars(&weeks);
-        let now = cycle::now(&bars(&days), &week_bars)?;
+        let now = cycle::now(
+            &bars(&days),
+            &week_bars,
+            last_hour.map(|kline| kline.close.to_f64()),
+        )?;
         let history = cycle::history()?;
         let mut past = cycle::past_cycles(&history);
         cycle::compare(&mut past, &history, &now);
@@ -925,12 +1024,22 @@ impl OrbitTapeMcp {
             "Weekly RSI and the 200-week average use weekly closes; same_point values are the close of the week holding that date.".to_owned(),
             "The table starts 2011-09, so the 2013-2015 cycle has no 200-week average at its bottom.".to_owned(),
         ];
+        match &hours {
+            Ok(_) if last_hour.is_some() => notes.push(
+                "now.close, drawdown_pct and vs_sma200_1w_pct use the last closed 1h close (as_of_bar_utc), the same price spot_status uses.".to_owned(),
+            ),
+            Ok(_) => notes.push("no closed 1h candle: now.close is the last closed day's".to_owned()),
+            Err(error) => notes.push(format!(
+                "1h candles: {error}; now.close is the last closed day's"
+            )),
+        }
         if week_bars.len() < cycle::SMA_LENGTH {
             notes.push(format!("sma200_1w: only {} weekly bars", week_bars.len()));
         }
         let mut out = json!({
             "pair": CYCLE_PAIR,
             "as_of_day_utc": now.date.to_string(),
+            "as_of_bar_utc": last_hour.map(|kline| utc(kline.time.as_u64() as i64)),
             "now": now,
             "past_cycles": past,
             "ranges": cycle::ranges(&past),
@@ -1166,7 +1275,7 @@ impl OrbitTapeMcp {
     }
 
     #[tool(
-        description = "Market snapshot of the plan's universe (or the coins given), USDT perpetuals, from closed candles: close (last closed hour), day % and week % (vs 24 h and 7 days ago), 24h high and low (at the report time just after 00:00 UTC this is the day that closed), RSI(14) on 1D, 4H and 1W, daily ATR(14), 1M high and low and 3M low, SMA200 on 1D and 1W with distance %, and the Roman Setup 12H bias with the plan's inputs. RSI and ATR use Wilder's smoothing like TradingView. Values without enough history are null and named in notes. A coin that fails gets an error row; the rest still return."
+        description = "Market snapshot of the plan's universe (or the coins given), USDT perpetuals, from closed candles: close (last closed hour), day % and week % (vs 24 h and 7 days ago), 24h high and low (at the report time just after 00:00 UTC this is the day that closed), RSI(14) on 1D, 4H and 1W, daily ATR(14), 1M high and low and 3M low, SMA200 on 1D and 1W with distance %, and the Roman Setup 12H bias with the plan's inputs. In the hour after a 12H close (newest closed 1h bar 23:00 or 11:00 UTC) the bias, flip levels and zones already include that 12H candle, read on the next bar's opening tick like TradingView at 00:00 / 12:00; htf_close_on_open_tick_utc says so. Every coin is read on the same 1h bar: as_of_bar_utc, the last one closed when the run started. RSI and ATR use Wilder's smoothing like TradingView. Values without enough history are null and named in notes. A coin that fails gets an error row; the rest still return."
     )]
     pub async fn market_snapshot(
         &self,
@@ -1181,11 +1290,12 @@ impl OrbitTapeMcp {
         };
         let (exchange, coins) = self.universe(params.coins, params.exchange.as_deref(), plan)?;
         let (roman_path, roman) = self.roman()?;
+        let cutoff = run_cutoff();
         let rows: Vec<Json> = iced::futures::stream::iter(coins)
             .map(|coin| {
                 let roman = &roman;
                 async move {
-                    self.coin_snapshot(exchange, coin.clone(), roman, plan)
+                    self.coin_snapshot(exchange, coin.clone(), roman, plan, cutoff)
                         .await
                         .unwrap_or_else(|error| json!({ "base": coin, "error": error }))
                 }
@@ -1200,6 +1310,7 @@ impl OrbitTapeMcp {
                 "exchange": exchange_id(exchange),
                 "indicator": roman_path,
                 "plan_inputs": plan.is_some(),
+                "as_of_bar_utc": utc(cutoff - HOUR_MS),
                 "coins": rows,
                 "failed": failed,
             }),

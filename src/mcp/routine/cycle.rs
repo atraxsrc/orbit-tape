@@ -163,6 +163,7 @@ pub struct PastCycle {
 pub struct Now {
     /// The last closed day.
     pub date: NaiveDate,
+    /// The last closed 1h close when there is one, else the day's close.
     pub close: f64,
     pub halving: NaiveDate,
     pub days_since_halving: i64,
@@ -326,7 +327,10 @@ pub fn compare(cycles: &mut [PastCycle], weeks: &[Week], now: &Now) {
 
 /// The current cycle from daily bars that reach back to the last halving
 /// and weekly bars (closed weeks, oldest first) for RSI and the average.
-pub fn now(days_bars: &[Bar], weeks_bars: &[Bar]) -> Result<Now, String> {
+/// `hour_close`, the last closed 1h close, is the price the close, the
+/// drawdown and the 200-week distance use (the same price `spot_status`
+/// uses); without it, the last closed day's close.
+pub fn now(days_bars: &[Bar], weeks_bars: &[Bar], hour_close: Option<f64>) -> Result<Now, String> {
     let halving = *halvings().last().ok_or("no halvings")?;
     let since: Vec<&Bar> = days_bars.iter().filter(|bar| bar.date >= halving).collect();
     let first = days_bars.first().ok_or("no daily candles")?;
@@ -364,22 +368,23 @@ pub fn now(days_bars: &[Bar], weeks_bars: &[Bar]) -> Result<Now, String> {
         })
         .filter(|_| since_ath < weeks_bars.len());
     let sma = weekly.sma.last().copied().flatten();
+    let close = hour_close.unwrap_or(last.close);
     Ok(Now {
         date: last.date,
-        close: last.close,
+        close,
         halving,
         days_since_halving: days(halving, last.date),
         ath: ath.high,
         ath_date: ath.date,
         days_halving_to_ath: days(halving, ath.date),
         days_since_ath: days(ath.date, last.date),
-        drawdown_pct: pct(ath.high, last.close),
+        drawdown_pct: pct(ath.high, close),
         low_since_ath: low.map(|bar| bar.low),
         low_since_ath_date: low.map(|bar| bar.date),
         low_since_ath_drawdown_pct: low.map(|bar| pct(ath.high, bar.low)),
         rsi_1w: weekly.rsi.last().copied().flatten(),
         sma200_1w: sma,
-        vs_sma200_1w_pct: sma.map(|sma| pct(sma, last.close)),
+        vs_sma200_1w_pct: sma.map(|sma| pct(sma, close)),
         lowest_rsi_1w_since_ath: lowest_rsi,
         weeks_closed_below_sma200_1w_since_ath: below,
     })
@@ -545,7 +550,7 @@ mod tests {
                 )
             })
             .collect();
-        let now = now(&days_bars, &weeks_bars).unwrap();
+        let now = now(&days_bars, &weeks_bars, None).unwrap();
         assert_eq!(now.ath, 200.0);
         assert_eq!(now.ath_date, halving + Duration::days(500));
         assert_eq!(now.days_since_ath, 194);
@@ -572,8 +577,35 @@ mod tests {
     }
 
     #[test]
+    fn the_last_hourly_close_drives_close_drawdown_and_the_200w_distance() {
+        let halving = date("2024-04-20");
+        let days_bars: Vec<Bar> = (0..10)
+            .map(|day| bar(halving + Duration::days(day), 200.0, 100.0, 150.0))
+            .collect();
+        let weeks_bars: Vec<Bar> = (0..250)
+            .map(|week| bar(date("2019-01-07") + Duration::weeks(week), 1.0, 1.0, 120.0))
+            .collect();
+        let daily = now(&days_bars, &weeks_bars, None).unwrap();
+        assert_eq!(daily.close, 150.0);
+        assert_eq!(daily.vs_sma200_1w_pct, Some(25.0));
+
+        // Same weekly average, the hourly close: what spot_status computes,
+        // (close - sma) / sma.
+        let hourly = now(&days_bars, &weeks_bars, Some(90.0)).unwrap();
+        assert_eq!(hourly.close, 90.0);
+        assert_eq!(hourly.date, daily.date);
+        assert_eq!(hourly.sma200_1w, Some(120.0));
+        assert_eq!(hourly.vs_sma200_1w_pct, Some(-25.0));
+        assert!((hourly.drawdown_pct + 55.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn daily_candles_must_reach_the_halving() {
         let days_bars = [bar(date("2024-05-01"), 1.0, 1.0, 1.0)];
-        assert!(now(&days_bars, &[]).unwrap_err().contains("after the"));
+        assert!(
+            now(&days_bars, &[], None)
+                .unwrap_err()
+                .contains("after the")
+        );
     }
 }

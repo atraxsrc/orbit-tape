@@ -155,6 +155,18 @@ pub struct CompiledIndicator {
     pub(crate) registry: intrinsic::IntrinsicRegistry,
 }
 
+/// Whether a candle of `timeframe` (an `htf.*` timeframe string such as
+/// `"720"` or `"D"`) closes at `time` (Unix milliseconds), i.e. `time` starts
+/// a new one. `None` when the timeframe can't be parsed.
+///
+/// `htf.*` values update on the first chart bar after a candle closes, so a
+/// caller that only has closed chart bars can use this to tell that the next
+/// bar's opening tick will already see the new candle.
+pub fn htf_closes_at(timeframe: &str, time: i64) -> Option<bool> {
+    let period = htf::Period::parse(timeframe)?;
+    Some(period.bucket_start(time)? == time)
+}
+
 /// Parse and type-check one source-owned indicator file.
 pub fn compile(source: &str, path: impl AsRef<Path>) -> Result<CompiledIndicator, Vec<Diagnostic>> {
     compile_with_limits(source, path, CompileLimits::default())
@@ -614,6 +626,21 @@ mod tests {
         assert_eq!(float_plot(&committed, "count"), Some(1.0));
         assert_eq!(float_plot(&committed, "high"), Some(15.0));
         assert_eq!(float_plot(&committed, "live"), Some(13.5));
+    }
+
+    #[test]
+    fn htf_closes_at_marks_bucket_boundaries() {
+        // 12H candles close at 00:00 and 12:00 UTC only.
+        assert_eq!(htf_closes_at("720", HTF_EPOCH), Some(true));
+        assert_eq!(htf_closes_at("720", HTF_EPOCH + 12 * HTF_HOUR), Some(true));
+        assert_eq!(htf_closes_at("12H", HTF_EPOCH + 11 * HTF_HOUR), Some(false));
+        assert_eq!(htf_closes_at("720", HTF_EPOCH + 13 * HTF_HOUR), Some(false));
+        assert_eq!(htf_closes_at("D", HTF_EPOCH + 24 * HTF_HOUR), Some(true));
+        assert_eq!(htf_closes_at("D", HTF_EPOCH + 12 * HTF_HOUR), Some(false));
+        // 2024-01-01 is a Monday.
+        assert_eq!(htf_closes_at("W", HTF_EPOCH), Some(true));
+        assert_eq!(htf_closes_at("W", HTF_EPOCH + 24 * HTF_HOUR), Some(false));
+        assert_eq!(htf_closes_at("2W", HTF_EPOCH), None);
     }
 
     #[test]
