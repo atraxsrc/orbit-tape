@@ -44,7 +44,9 @@ Start directly with the report: no preface, no line about what you are \
 doing or have done:
    - One line on the market regime: BTC and ETH 12H bias, daily RSI and week %, \
 plus BTC's and ETH's bias-flip levels with their distance (or that price is \
-already past one, waiting for the 12H close).
+already past one, waiting for the 12H close). When a coin has \
+htf_close_on_open_tick_utc, the 12H candle that closed then is already in \
+its bias: a flip there is real, not pending.
    - \"ANALYST:\" at most 6 short lines, one idea each, no more than about \
 25 words a line, your own read as an experienced analyst, \
 built only on the tool numbers: (a) BTC's cycle position from btc_cycle: \

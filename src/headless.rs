@@ -462,8 +462,46 @@ pub fn run_closed(
     config: &IndicatorConfig,
     ticker_info: TickerInfo,
     klines: &[Kline],
-    mut visit: impl FnMut(usize, &FrameOutput),
+    visit: impl FnMut(usize, &FrameOutput),
 ) -> Result<(), String> {
+    closed_instance(indicator, config, ticker_info, klines, visit).map(|_| ())
+}
+
+/// Runs the indicator over every candle as a closed bar, then previews the
+/// opening tick of the next bar, which opens at `next_open`: a placeholder
+/// at the last close (open = high = low = close, no volume), the way a live
+/// chart looks at the first tick of a new bar. Higher-timeframe candles that
+/// end with the last candle are closed on that tick. Returns the preview.
+pub fn run_closed_then_open_tick(
+    indicator: &CompiledIndicator,
+    config: &IndicatorConfig,
+    ticker_info: TickerInfo,
+    klines: &[Kline],
+    next_open: i64,
+    visit: impl FnMut(usize, &FrameOutput),
+) -> Result<FrameOutput, String> {
+    let mut instance = closed_instance(indicator, config, ticker_info, klines, visit)?;
+    let last = klines.last().ok_or("no candles")?;
+    let close = last.close.to_f64();
+    let mut tick = frame(klines.len(), last, ticker_info);
+    tick.time = next_open;
+    tick.chart.open = Some(close);
+    tick.chart.high = Some(close);
+    tick.chart.low = Some(close);
+    tick.chart.close = Some(close);
+    tick.chart.volume = Some(0.0);
+    instance
+        .preview_open(tick)
+        .map_err(|error| format!("opening tick failed: {error}"))
+}
+
+fn closed_instance(
+    indicator: &CompiledIndicator,
+    config: &IndicatorConfig,
+    ticker_info: TickerInfo,
+    klines: &[Kline],
+    mut visit: impl FnMut(usize, &FrameOutput),
+) -> Result<indicator_engine::IndicatorInstance, String> {
     if klines.is_empty() {
         return Err("no candles".to_owned());
     }
@@ -476,7 +514,7 @@ pub fn run_closed(
             .map_err(|error| format!("bar {index} failed: {error}"))?;
         visit(index, &output);
     }
-    Ok(())
+    Ok(instance)
 }
 
 /// One alert plot that fired.
