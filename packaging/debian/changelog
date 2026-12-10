@@ -1,3 +1,15 @@
+orbit-tape (0.13.16-1) unstable; urgency=medium
+
+  * Daily routine: in the hour after a 12H close, the Roman Setup bias,
+    flip levels and zones already include that candle, as TradingView
+    shows them at 00:00 / 12:00 UTC, instead of an hour later.
+  * Roman setups and the market snapshot read every coin on the same 1h
+    bar, even when a run crosses an hour.
+  * BTC cycle: the distance from the 200-week average uses the last
+    hourly close, so it matches the spot status.
+
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Thu, 10 Dec 2026 05:15:00 +0100
+
 orbit-tape (0.13.15-1) unstable; urgency=medium
 
   * Spot status: a dip through an unused buy level in the last 24 hours
