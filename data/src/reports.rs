@@ -126,10 +126,61 @@ pub fn delete_in(dir: &Path, date: NaiveDate) -> std::io::Result<()> {
     }
 }
 
-/// A short line to tell reports apart: the first line with text, without
-/// Markdown marks, cut to `max` characters.
+/// The report without a leading note from Claude about the run, such as
+/// "Tool calls are done and the calls are recorded. Writing up the
+/// report.": the first paragraph is dropped when it reads like one and more
+/// text follows. The daily_report prompt asks for no such note, but a run
+/// still adds one now and then.
+pub fn without_preface(markdown: &str) -> &str {
+    let text = markdown.trim_start();
+    let mut end = None;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim().is_empty() {
+            end = Some(offset);
+            break;
+        }
+        offset += line.len();
+    }
+    let Some(end) = end else {
+        return markdown;
+    };
+    let (paragraph, rest) = text.split_at(end);
+    let rest = rest.trim_start();
+    if rest.is_empty() || !is_preface(paragraph) {
+        return markdown;
+    }
+    rest
+}
+
+/// Whether a paragraph talks about the run rather than the market.
+fn is_preface(paragraph: &str) -> bool {
+    const NOTES: [&str; 16] = [
+        "writing up",
+        "writing the report",
+        "tool calls",
+        "calls are recorded",
+        "everything is gathered",
+        "i'm ",
+        "i am ",
+        "i'll ",
+        "i will ",
+        "i've ",
+        "i have ",
+        "let me ",
+        "here is the report",
+        "here's the report",
+        "here is today",
+        "here's today",
+    ];
+    let lower = paragraph.to_lowercase().replace('\u{2019}', "'");
+    paragraph.chars().count() <= 400 && NOTES.iter().any(|note| lower.contains(note))
+}
+
+/// A short line to tell reports apart: the first line with text after any
+/// note about the run, without Markdown marks, cut to `max` characters.
 pub fn headline(markdown: &str, max: usize) -> String {
-    let line = markdown
+    let line = without_preface(markdown)
         .lines()
         .map(|line| {
             line.trim()
@@ -235,5 +286,35 @@ mod tests {
         assert_eq!(headline(report, 16), "Regime: BTC a...");
         assert_eq!(headline("# Title", 80), "Title");
         assert_eq!(headline("", 80), "");
+    }
+
+    #[test]
+    fn a_note_about_the_run_is_not_the_report() {
+        let report = "Tool calls are done and the calls are recorded. Writing up the report.\n\n\
+                      Regime: BTC 12H bias bearish.\n\nANALYST:";
+        assert_eq!(
+            without_preface(report),
+            "Regime: BTC 12H bias bearish.\n\nANALYST:"
+        );
+        assert_eq!(headline(report, 80), "Regime: BTC 12H bias bearish.");
+        let report = "\nEverything is gathered and the calls are recorded, so I\u{2019}m writing \
+                      up the report.\n\n**Regime:** BTC and ETH bearish.";
+        assert_eq!(headline(report, 80), "Regime: BTC and ETH bearish.");
+    }
+
+    #[test]
+    fn a_report_without_a_note_stays_whole() {
+        let report = "Regime: BTC 12H bias bearish.\n\nANALYST: I have no edge here.";
+        assert_eq!(without_preface(report), report);
+        // A note alone is all there is, so it stays.
+        let note = "Writing up the report.";
+        assert_eq!(without_preface(note), note);
+        assert_eq!(
+            without_preface("Writing up the report.\n\n  \n"),
+            "Writing up the report.\n\n  \n"
+        );
+        // A long first paragraph is the report, even if it says "I have".
+        let long = format!("{}I have a view.\n\nmore", "BTC bias bearish. ".repeat(30));
+        assert_eq!(without_preface(&long), long);
     }
 }

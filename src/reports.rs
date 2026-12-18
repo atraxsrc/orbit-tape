@@ -25,7 +25,7 @@ impl Report {
             .unwrap_or_else(|error| format!("Could not read this report: {error}"));
         Report {
             headline: data::reports::headline(&text, HEADLINE_CHARS),
-            content: markdown::Content::parse(&text),
+            content: markdown::Content::parse(data::reports::without_preface(&text)),
             file,
         }
     }

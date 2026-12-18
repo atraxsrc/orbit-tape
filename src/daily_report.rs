@@ -158,7 +158,8 @@ pub fn run(arguments: &[String]) -> i32 {
         });
     match result {
         Ok(report) => {
-            let saved = match save(&report, today) {
+            let report = data::reports::without_preface(&report);
+            let saved = match save(report, today) {
                 Ok(path) => {
                     eprintln!("orbit-tape report: saved {}", path.display());
                     Some(path)
@@ -170,7 +171,7 @@ pub fn run(arguments: &[String]) -> i32 {
             };
             println!("{report}");
             if options.send {
-                send(&title, &report, saved.as_deref(), channel);
+                send(&title, report, saved.as_deref(), channel);
             }
             0
         }
