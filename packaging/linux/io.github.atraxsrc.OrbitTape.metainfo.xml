@@ -57,6 +57,12 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.13.17" date="2026-12-18">
+      <description>
+        <p>Daily reports no longer start with Claude's note about the
+        run, so the report list shows the market regime line.</p>
+      </description>
+    </release>
     <release version="0.13.16" date="2026-12-10">
       <description>
         <p>The daily routine sees a 12H close at 00:00 and 12:00 UTC

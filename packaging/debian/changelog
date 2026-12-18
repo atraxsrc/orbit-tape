@@ -1,3 +1,11 @@
+orbit-tape (0.13.17-1) unstable; urgency=medium
+
+  * Daily reports: a note from Claude about the run at the start of a
+    report ("Writing up the report ...") is left out, so the report list,
+    the tray and the notifications show the market regime line.
+
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Fri, 18 Dec 2026 07:15:00 +0100
+
 orbit-tape (0.13.16-1) unstable; urgency=medium
 
   * Daily routine: in the hour after a 12H close, the Roman Setup bias,
