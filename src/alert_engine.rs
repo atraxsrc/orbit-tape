@@ -10,7 +10,10 @@
 //!   reconnect, the one-minute candles of the gap are checked too, so a cross
 //!   while the connection was down still fires.
 //! - Indicator alerts run the indicator over the closed candles a few
-//!   seconds after each bar of their timeframe closes.
+//!   seconds after each bar of their timeframe closes. Conditions that only
+//!   read higher-timeframe candles (`htf_` plots of an indicator with an
+//!   `htfTf` input) are reported right after such a candle closes, on the
+//!   opening tick of the next bar, not when that bar closes.
 //! - At start and after the computer wakes up, indicator alerts catch up on
 //!   the newest closed bar if it closed at most one bar ago, labelled "missed
 //!   while closed". Anything older is skipped.
@@ -36,7 +39,7 @@ use exchange::adapter::Exchange;
 use exchange::unit::price::Price;
 use exchange::{Event, Kline, Ticker, TickerInfo, Timeframe};
 use iced::futures::StreamExt;
-use indicator_engine::Value;
+use indicator_engine::{FrameOutput, Value};
 use price::{Fire, PriceRule, PriceState, Side};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -499,7 +502,7 @@ impl Core {
                             &alert,
                             ticker_info,
                             signal,
-                            signal.bar_time + bar_ms < self.started_at,
+                            signal.known_at < self.started_at,
                             now,
                         ));
                     }
@@ -516,7 +519,11 @@ impl Core {
         firings
     }
 
-    /// The alert plots of an indicator alert that are true on `wanted` bars.
+    /// The alert plots of an indicator alert that are true on `wanted` bars,
+    /// plus, when the newest bar ends a higher-timeframe candle, the `htf_`
+    /// plots that are true on the bar that opens now. Those carry that bar's
+    /// time, so the history drops them when the bar closes and they are found
+    /// again.
     fn evaluate(
         &self,
         alert: &StoredAlert,
@@ -550,40 +557,74 @@ impl Core {
             return Err(format!("{indicator} has no alert conditions"));
         }
         let title = compiled.descriptor.title.clone();
+        let bar_ms = alert.timeframe.to_milliseconds();
+        let signal = |(id, plot_title): &(String, String), bar_time, known_at, close| Signal {
+            indicator: title.clone(),
+            plot_id: id.clone(),
+            plot_title: plot_title.clone(),
+            bar_time,
+            known_at,
+            close,
+        };
         let mut signals = Vec::new();
-        headless::run_closed(&compiled, &config, ticker_info, klines, |index, output| {
+        let on_closed = |index: usize, output: &FrameOutput| {
             let time = output.time as u64;
             if !wanted.contains(&time) {
                 return;
             }
-            for (id, plot_title) in &plots {
-                let fired = output
-                    .plots
-                    .iter()
-                    .any(|value| value.id == *id && matches!(value.value, Value::Bool(true)));
-                if fired {
-                    signals.push(Signal {
-                        indicator: title.clone(),
-                        plot_id: id.clone(),
-                        plot_title: plot_title.clone(),
-                        bar_time: time,
-                        close: klines[index].close,
-                    });
-                }
+            for plot in plots.iter().filter(|(id, _)| is_true(output, id)) {
+                signals.push(signal(plot, time, time + bar_ms, klines[index].close));
             }
-        })?;
+        };
+
+        let htf_plots: Vec<&(String, String)> = plots
+            .iter()
+            .filter(|(id, _)| id.starts_with(headless::HTF_PLOT_PREFIX))
+            .collect();
+        let htf_close = klines
+            .last()
+            .filter(|last| !htf_plots.is_empty() && wanted.contains(&last.time.as_u64()))
+            .map(|last| (last.time.as_u64() + bar_ms, last.close))
+            .filter(|&(time, _)| headless::htf_candle_closes_at(&compiled, &config, time as i64));
+        let Some((next_open, close)) = htf_close else {
+            headless::run_closed(&compiled, &config, ticker_info, klines, on_closed)?;
+            return Ok(signals);
+        };
+        let tick = headless::run_closed_then_open_tick(
+            &compiled,
+            &config,
+            ticker_info,
+            klines,
+            next_open as i64,
+            on_closed,
+        )?;
+        for plot in htf_plots.into_iter().filter(|(id, _)| is_true(&tick, id)) {
+            signals.push(signal(plot, next_open, next_open, close));
+        }
         Ok(signals)
     }
 }
 
-/// One alert plot true on one closed bar.
+/// One alert plot true on one bar.
 #[derive(Debug, Clone, PartialEq)]
 struct Signal {
     indicator: String,
     plot_id: String,
     plot_title: String,
+    /// Open time of the bar.
     bar_time: u64,
+    /// When the condition was final: the bar's close, or its open for a
+    /// higher-timeframe condition.
+    known_at: u64,
+    /// The last close at `known_at`.
     close: Price,
+}
+
+fn is_true(output: &FrameOutput, plot_id: &str) -> bool {
+    output
+        .plots
+        .iter()
+        .any(|plot| plot.id == plot_id && matches!(plot.value, Value::Bool(true)))
 }
 
 fn exchange_name(ticker: &Ticker) -> String {
@@ -676,6 +717,12 @@ fn indicator_firing(
     let exchange = exchange_name(&alert.ticker);
     let close = signal.close.to_string(ticker_info.min_ticksize);
     let mut summary = format!("{symbol} {}: {}", alert.timeframe, signal.plot_title);
+    // A higher-timeframe condition is final when its bar opens.
+    let bar = if signal.known_at == signal.bar_time {
+        format!("candle closed {}", local_hm(signal.known_at))
+    } else {
+        format!("bar opened {}", local_hm(signal.bar_time))
+    };
     if missed {
         summary.push_str(&format!(" ({MISSED_LABEL})"));
     }
@@ -698,11 +745,7 @@ fn indicator_firing(
         outgoing: Outgoing {
             summary,
             body: with_message(
-                format!(
-                    "{}\nClose {close}, bar opened {}\n{exchange}",
-                    signal.indicator,
-                    local_hm(signal.bar_time)
-                ),
+                format!("{}\nClose {close}, {bar}\n{exchange}", signal.indicator),
                 alert,
             ),
         },

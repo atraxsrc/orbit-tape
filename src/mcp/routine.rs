@@ -15,7 +15,7 @@ use super::{
 use crate::headless::{self, PerpExchange};
 use data::config::plan::Plan;
 use exchange::Timeframe;
-use indicator_engine::{CompiledIndicator, IndicatorConfig, InputValue};
+use indicator_engine::CompiledIndicator;
 use rmcp::{handler::server::wrapper::Parameters, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -145,19 +145,6 @@ fn closed_by(mut series: Series, timeframe: Timeframe, cutoff: i64) -> Series {
     series
 }
 
-/// The value of Roman Setup's `htfTf` input in `config`.
-fn htf_timeframe(indicator: &CompiledIndicator, config: &IndicatorConfig) -> Option<String> {
-    let descriptor = indicator
-        .descriptor
-        .inputs
-        .iter()
-        .find(|input| input.id == "htfTf")?;
-    match config.value(descriptor) {
-        InputValue::String(timeframe) => Some(timeframe),
-        _ => None,
-    }
-}
-
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SnapshotParams {
     /// Coins, e.g. ["BTC", "ETH"]. Default: the plan's universe.
@@ -275,10 +262,8 @@ impl OrbitTapeMcp {
         let last_bar = series.klines.last().ok_or("no candles")?;
         // Roman Setup runs on 1h bars here.
         let next_open = last_bar.time.as_u64() as i64 + Timeframe::H1.to_milliseconds() as i64;
-        let htf_close = htf_timeframe(indicator, &config)
-            .and_then(|timeframe| indicator_engine::htf_closes_at(&timeframe, next_open))
-            .unwrap_or(false)
-            .then_some(next_open);
+        let htf_close =
+            headless::htf_candle_closes_at(indicator, &config, next_open).then_some(next_open);
         let output = match htf_close {
             Some(next_open) => headless::run_closed_then_open_tick(
                 indicator,
