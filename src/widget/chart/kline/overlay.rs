@@ -8,6 +8,7 @@ use super::{CHAR_W, TEXT_SIZE, Y_AXIS_LABEL_LEFT_INSET};
 use crate::style;
 use data::chart::Basis;
 use data::config::theme::ACCENT_COUNT;
+use exchange::{Timeframe, UnixMs};
 use iced::theme::palette::Extended;
 use iced::widget::canvas;
 use iced::{Point, Rectangle};
@@ -15,7 +16,8 @@ use iced::{Point, Rectangle};
 /// Crosshair, last-price/countdown, and active drawing badges on the axes.
 /// Retains countdown widths and collision decisions between scene preparations.
 pub(super) struct AxisBadgeInputs {
-    pub(super) interval: Option<u64>,
+    /// The timeframe and the open of its latest bar, for the countdown.
+    pub(super) countdown: Option<(Timeframe, UnixMs)>,
     pub(super) variants: Vec<CountdownVariant>,
 }
 
@@ -33,20 +35,9 @@ impl AxisBadgeInputs {
     }
 
     fn countdown_variant(&self, utc_ms: u64) -> (&CountdownVariant, Option<String>) {
-        let timer = self.interval.and_then(|interval| {
-            let remaining = ((utc_ms / interval + 1) * interval - utc_ms) / 1000;
-            if remaining == 0 {
-                return None;
-            }
-            let hours = remaining / 3600;
-            let minutes = (remaining % 3600) / 60;
-            let seconds = remaining % 60;
-            Some(if hours > 0 {
-                format!("{hours:02}:{minutes:02}:{seconds:02}")
-            } else {
-                format!("{minutes:02}:{seconds:02}")
-            })
-        });
+        let timer = self
+            .countdown
+            .and_then(|(timeframe, bar_open)| countdown_text(utc_ms, timeframe, bar_open));
         let length = timer.as_ref().map_or(0, String::len);
         let variant = self
             .variants
@@ -55,6 +46,47 @@ impl AxisBadgeInputs {
             .expect("countdown variants cover the admitted timeframe");
         (variant, timer)
     }
+}
+
+/// Time left until the forming bar closes: `6d 07h` from a day up,
+/// `07:54:40` from an hour up, `54:40` below. None in the last second.
+///
+/// Closes are whole intervals from `bar_open`, the open of any bar of the
+/// chart: weekly bars open on Monday on most venues, on Thursday on
+/// Hyperliquid.
+fn countdown_text(utc_ms: u64, timeframe: Timeframe, bar_open: UnixMs) -> Option<String> {
+    let interval = timeframe.to_milliseconds().max(1);
+    let bar_open = bar_open.as_u64() % interval;
+    let elapsed = (utc_ms % interval + interval - bar_open) % interval;
+    let remaining = (interval - elapsed) / 1000;
+    if remaining == 0 {
+        return None;
+    }
+    let days = remaining / 86_400;
+    let hours = (remaining % 86_400) / 3600;
+    let minutes = (remaining % 3600) / 60;
+    let seconds = remaining % 60;
+    Some(if days > 0 {
+        format!("{days}d {hours:02}h")
+    } else if hours > 0 {
+        format!("{hours:02}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    })
+}
+
+/// One text of every length `countdown_text` can return for the timeframe,
+/// to lay the badge out ahead of time.
+fn countdown_placeholders(timeframe: Timeframe) -> Vec<&'static str> {
+    let interval = timeframe.to_milliseconds();
+    let mut placeholders = vec!["00:00"];
+    if interval >= Timeframe::H1.to_milliseconds() {
+        placeholders.push("00:00:00");
+    }
+    if interval >= Timeframe::D1.to_milliseconds() {
+        placeholders.push("0d 00h");
+    }
+    placeholders
 }
 
 impl CountdownVariant {
@@ -213,19 +245,19 @@ impl OverlayView<'_> {
         drawing_magnet: bool,
         pixels: PixelGeometry,
     ) -> AxisBadgeInputs {
-        let interval = match self.coordinates.basis {
-            Basis::Time(timeframe) => Some(timeframe.to_milliseconds().max(1)),
+        let latest_open = self
+            .coordinates
+            .series
+            .first()
+            .and_then(|series| series.latest_point())
+            .map(|point| point.kline.time);
+        let countdown = match self.coordinates.basis {
+            Basis::Time(timeframe) => latest_open.map(|open| (timeframe, open)),
             _ => None,
         };
         let mut timers = vec![None];
-        if let Some(interval) = interval {
-            timers.push(Some("00:00".to_owned()));
-            let max_hours = (interval / 1000) / 3600;
-            if max_hours > 0 {
-                for digits in 2..=max_hours.to_string().len().max(2) {
-                    timers.push(Some(format!("{}:00:00", "0".repeat(digits))));
-                }
-            }
+        if let Some((timeframe, _)) = countdown {
+            timers.extend(countdown_placeholders(timeframe).into_iter().map(Some));
         }
         let price_labels = self.indicator_price_labels(scene, palette, generated_accents);
         let variants = timers
@@ -237,12 +269,15 @@ impl OverlayView<'_> {
                     palette,
                     drawing_magnet,
                     pixels,
-                    timer.as_deref(),
+                    timer,
                     &price_labels,
                 )
             })
             .collect();
-        AxisBadgeInputs { interval, variants }
+        AxisBadgeInputs {
+            countdown,
+            variants,
+        }
     }
 
     fn prepare_countdown_variant(
@@ -773,5 +808,67 @@ impl OverlayView<'_> {
                 stroke,
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECOND: u64 = 1000;
+    const HOUR: u64 = 3600 * SECOND;
+    const DAY: u64 = 24 * HOUR;
+    /// 2024-01-01 00:00 UTC, a Monday.
+    const MONDAY: u64 = 1_704_067_200_000;
+
+    fn text(utc_ms: u64, timeframe: Timeframe) -> String {
+        countdown_text(utc_ms, timeframe, UnixMs::new(MONDAY)).unwrap_or_default()
+    }
+
+    #[test]
+    fn weekly_countdown_runs_to_monday_in_days() {
+        assert_eq!(text(MONDAY, Timeframe::W1), "7d 00h");
+        // Thursday 16:05:20: the week closes in 3 days, not on the next Thursday.
+        let thursday = MONDAY + 3 * DAY + 16 * HOUR + 320 * SECOND;
+        assert_eq!(text(thursday, Timeframe::W1), "3d 07h");
+        assert_eq!(text(MONDAY + 6 * DAY, Timeframe::W1), "1d 00h");
+        assert_eq!(text(MONDAY + 6 * DAY + SECOND, Timeframe::W1), "23:59:59");
+        assert_eq!(text(MONDAY + 7 * DAY - 90 * SECOND, Timeframe::W1), "01:30");
+        // The latest bar can be weeks old when the feed is behind.
+        assert_eq!(text(thursday + 21 * DAY, Timeframe::W1), "3d 07h");
+    }
+
+    /// Hyperliquid's weekly bars open on Thursday 00:00 UTC.
+    #[test]
+    fn weekly_countdown_follows_the_venue_bars() {
+        let open = UnixMs::new(MONDAY + 3 * DAY);
+        let at = |utc_ms| countdown_text(utc_ms, Timeframe::W1, open).unwrap_or_default();
+        assert_eq!(at(MONDAY + 9 * DAY + 12 * HOUR), "12:00:00");
+        assert_eq!(at(MONDAY + 6 * DAY + 23 * HOUR), "3d 01h");
+        // A clock slightly behind the venue sees the bar before it opens.
+        assert_eq!(at(MONDAY + 3 * DAY - 5 * SECOND), "00:05");
+    }
+
+    #[test]
+    fn shorter_countdowns_keep_the_clock() {
+        assert_eq!(text(MONDAY + 5 * HOUR, Timeframe::D1), "19:00:00");
+        assert_eq!(text(MONDAY + 5 * HOUR, Timeframe::H12), "07:00:00");
+        assert_eq!(text(MONDAY + 60 * SECOND, Timeframe::M5), "04:00");
+        assert_eq!(text(MONDAY + HOUR - 1, Timeframe::H1), "");
+    }
+
+    /// `countdown_variant` panics on a length without a prepared variant.
+    #[test]
+    fn every_countdown_length_has_a_placeholder() {
+        for timeframe in Timeframe::KLINE {
+            let placeholders = countdown_placeholders(timeframe);
+            for second in 0..=7 * 86_400 {
+                let text = text(MONDAY + second * SECOND, timeframe);
+                assert!(
+                    placeholders.iter().any(|p| p.len() == text.len()),
+                    "{timeframe:?}: {text}"
+                );
+            }
+        }
     }
 }
