@@ -24,8 +24,12 @@ orbit-tape-indicator-engine --test roman_ports` checks:
 - Roman Setup against values exported from the original Pine script on TradingView
   (bias, 50% fib, all four zone slots with breaker state, HTF MSS, SFP and LTF MSS events)
   on the last 999 bars. That export came from rev 5 of the script, so the test turns off
-  the rev 6 additions (thin-body wick, broken-level retest); those, counter-trend mode and
-  the rev 7 flip levels are not checked against TradingView yet.
+  the rev 6 additions (thin-body wick, broken-level retest). Those, counter-trend mode and
+  the rev 7 flip levels are checked against rev 7 exports (BTC and TRX 1H, ETH and ADA 4H),
+  and every setup value against rev 5 exports on OKX BTC and ETH 1H.
+- Rev 8 changed only which bars count as taps (a retest has to touch the broken level, and
+  the bar that breaks a zone is not a tap of the new breaker). The comparisons apply that
+  rule to TradingView's own zones and levels; there is no rev 8 export yet.
 - Enhanced OB against an independent re-implementation of its Pine logic: every
   formation and mitigation event.
 

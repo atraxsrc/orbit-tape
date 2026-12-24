@@ -378,17 +378,17 @@ fn a_roman_copy_without_setup_values_is_refused() {
 #[test]
 fn an_older_installed_copy_is_named_in_the_output() {
     // The user's copy has the setup values but no version; the shipped one
-    // is 7.1.
+    // is 8.0.
     let dir = crate::mcp::tests::temp_dir("older-roman");
     let folder = dir.join("roman");
     std::fs::create_dir_all(&folder).unwrap();
     let current =
         std::fs::read_to_string(crate::mcp::tests::repo("indicators/roman/roman-setup.ind"))
             .unwrap();
-    assert!(current.contains(", version = \"7.1\""));
+    assert!(current.contains(", version = \"8.0\""));
     std::fs::write(
         folder.join("roman-setup.ind"),
-        current.replace(", version = \"7.1\"", ""),
+        current.replace(", version = \"8.0\"", ""),
     )
     .unwrap();
     let paths = crate::mcp::Paths {
@@ -401,7 +401,7 @@ fn an_older_installed_copy_is_named_in_the_output() {
     assert_ne!(out["coins"][0]["bias"], "none");
     let warning = out["warnings"][0].as_str().unwrap();
     assert!(
-        warning.contains("(no version) is older than the version 7.1"),
+        warning.contains("(no version) is older than the version 8.0"),
         "{warning}"
     );
     assert!(

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Roman Trade Setup :: H12 (720) bias -> H1 execution (rev 7), ported from
+// Roman Trade Setup :: H12 (720) bias -> H1 execution (rev 8), ported from
 // the Pine Script original.
 // Copyright (c) 2026 Atrax.
 //
@@ -22,7 +22,7 @@
 //     is not checked against the chart timeframe.
 
 language(1)
-indicator("Roman Trade Setup (H12 to H1)", id = "roman.roman-setup", max_bars_back = 64, version = "7.1")
+indicator("Roman Trade Setup (H12 to H1)", id = "roman.roman-setup", max_bars_back = 64, version = "8.0")
 display(view = "primary_overlay")
 
 // Pivot tie rule, shared by the HTF and LTF pivots: a bar on the left (older)
@@ -93,7 +93,7 @@ thinBody = input.float(0.25, "Thin body -> use wick (body < x HTF ATR)   0 = off
 showBrk = input.bool(true, "Show broken HTF level (retest line)", group = "6 | Retest & counter-trend (rev 6)",
     tooltip = "The HTF swing level that the latest bias break went through. Old support becomes resistance after a bearish break, and the reverse.")
 brkTap = input.bool(true, "Retest of broken level counts as a zone tap", group = "6 | Retest & counter-trend (rev 6)",
-    tooltip = "A retest counts once price has first moved at least one LTF ATR(14) away from the level after the break. Lets the MSS filter arm on the retest, which after a fast break is usually much closer than the OB.")
+    tooltip = "A retest is a bar that touches the level, once price has first moved at least one LTF ATR(14) away from it after the break. Lets the MSS filter arm on the retest, which after a fast break is usually much closer than the OB.")
 ctMode = input.bool(false, "Counter-trend MSS after an opposite HTF SFP", group = "6 | Retest & counter-trend (rev 6)",
     tooltip = "Off = only bias-aligned trades (the original rules). On = an HTF SFP AGAINST the bias (e.g. a sweep of a low and close back above it in a bearish bias) arms an LTF MSS in the SFP direction for 'Setup window' bars, labelled 'MSS CT'. Counter-trend: trade it smaller.")
 cBrk = input.color(color.new(theme.neutral, 50), "Broken level line", group = "6 | Retest & counter-trend (rev 6)")
@@ -385,24 +385,28 @@ var bBot1 = na
 var bAge1 = na
 var bBrk1 = false
 var bIdx1 = na
+var bHot1 = false          // turned into a breaker on this very bar
 var bOn2 = false
 var bTop2 = na
 var bBot2 = na
 var bAge2 = na
 var bBrk2 = false
 var bIdx2 = na
+var bHot2 = false          // turned into a breaker on this very bar
 var sOn1 = false
 var sTop1 = na
 var sBot1 = na
 var sAge1 = na
 var sBrk1 = false
 var sIdx1 = na
+var sHot1 = false          // turned into a breaker on this very bar
 var sOn2 = false
 var sTop2 = na
 var sBot2 = na
 var sAge2 = na
 var sBrk2 = false
 var sIdx2 = na
+var sHot2 = false          // turned into a breaker on this very bar
 
 // distance from a price to the nearest edge of a zone, in %
 fn zDistAt(px, t, b) {
@@ -420,11 +424,16 @@ refPx = select(barstate.isconfirmed, close, coalesce(close[1], close))
 
 // ---- step 1, structure (closed chart bars only) ----
 // OB closed through -> breaker, breaker closed through -> removed.
+bHot1 := false
+bHot2 := false
+sHot1 := false
+sHot2 := false
 if barstate.isconfirmed {
     if bOn1 {
         if !bBrk1 {
             if close < bBot1 {
                 bBrk1 := true
+                bHot1 := true
             }
         } else if close > bTop1 {
             bOn1 := false
@@ -434,6 +443,7 @@ if barstate.isconfirmed {
         if !bBrk2 {
             if close < bBot2 {
                 bBrk2 := true
+                bHot2 := true
             }
         } else if close > bTop2 {
             bOn2 := false
@@ -443,6 +453,7 @@ if barstate.isconfirmed {
         if !sBrk1 {
             if close > sTop1 {
                 sBrk1 := true
+                sHot1 := true
             }
         } else if close < sBot1 {
             sOn1 := false
@@ -452,6 +463,7 @@ if barstate.isconfirmed {
         if !sBrk2 {
             if close > sTop2 {
                 sBrk2 := true
+                sHot2 := true
             }
         } else if close < sBot2 {
             sOn2 := false
@@ -484,6 +496,7 @@ if !bOn1 && bOn2 {
     bBot1 := bBot2
     bAge1 := bAge2
     bBrk1 := bBrk2
+    bHot1 := bHot2
     bIdx1 := bIdx2
     bOn2 := false
 }
@@ -493,6 +506,7 @@ if !sOn1 && sOn2 {
     sBot1 := sBot2
     sAge1 := sAge2
     sBrk1 := sBrk2
+    sHot1 := sHot2
     sIdx1 := sIdx2
     sOn2 := false
 }
@@ -569,6 +583,7 @@ if evBull && okOb && !dupBull {
         bBot2 := bBot1
         bAge2 := bAge1
         bBrk2 := bBrk1
+        bHot2 := bHot1
         bIdx2 := bIdx1
         bFar2 := bFar1
     }
@@ -577,6 +592,7 @@ if evBull && okOb && !dupBull {
     bBot1 := obB
     bAge1 := nowUnit
     bBrk1 := false
+    bHot1 := false
     bIdx1 := obIdx
     bFar1 := false
 }
@@ -588,6 +604,7 @@ if evBear && okOb && !dupBear {
         sBot2 := sBot1
         sAge2 := sAge1
         sBrk2 := sBrk1
+        sHot2 := sHot1
         sIdx2 := sIdx1
         sFar2 := sFar1
     }
@@ -596,6 +613,7 @@ if evBear && okOb && !dupBear {
     sBot1 := obB
     sAge1 := nowUnit
     sBrk1 := false
+    sHot1 := false
     sIdx1 := obIdx
     sFar1 := false
 }
@@ -638,6 +656,7 @@ if ctSfpB || ctSfpS {
 
 // ============================= ZONE TAPS =====================================
 // Last chart bar that traded into a zone, by the zone's effective direction.
+// The bar that broke a zone is not a tap of the breaker it made (Hot).
 var tapUpBar = na
 var tapDnBar = na
 
@@ -646,20 +665,21 @@ bT2 = bOn2 && low <= bTop2 && high >= bBot2
 sT1 = sOn1 && low <= sTop1 && high >= sBot1
 sT2 = sOn2 && low <= sTop2 && high >= sBot2
 
-if (bT1 && !bBrk1) || (bT2 && !bBrk2) || (sT1 && sBrk1) || (sT2 && sBrk2) {
+if (bT1 && !bBrk1) || (bT2 && !bBrk2) || (sT1 && sBrk1 && !sHot1) || (sT2 && sBrk2 && !sHot2) {
     tapUpBar := bar_index
 }
-if (sT1 && !sBrk1) || (sT2 && !sBrk2) || (bT1 && bBrk1) || (bT2 && bBrk2) {
+if (sT1 && !sBrk1) || (sT2 && !sBrk2) || (bT1 && bBrk1 && !bHot1) || (bT2 && bBrk2 && !bHot2) {
     tapDnBar := bar_index
 }
 
 // Retest of the broken HTF level counts as a tap on the bias side, but only
-// after price first moved away from it.
+// after price first moved away from it, and only on a bar that touches it (not
+// on every bar beyond a lost level).
 if brkTap && brkAway && !na(brkLvl) {
-    if bias == -1 && high >= brkLvl {
+    if bias == -1 && high >= brkLvl && low <= brkLvl {
         tapDnBar := bar_index
     }
-    if bias == 1 && low <= brkLvl {
+    if bias == 1 && low <= brkLvl && high >= brkLvl {
         tapUpBar := bar_index
     }
 }
