@@ -57,6 +57,11 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.13.22" date="2026-12-25">
+      <description>
+        <p>Delisted coins can be removed from the watchlist.</p>
+      </description>
+    </release>
     <release version="0.13.21" date="2026-12-25">
       <description>
         <p>A track record panel shows how the daily report's calls turned

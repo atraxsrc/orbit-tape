@@ -1,3 +1,10 @@
+orbit-tape (0.13.22-1) unstable; urgency=medium
+
+  * Watchlist: the X in edit mode now also removes a coin the exchange has
+    delisted. Before, it did nothing.
+
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Fri, 25 Dec 2026 07:58:29 +0100
+
 orbit-tape (0.13.21-1) unstable; urgency=medium
 
   * Track record: the sidebar's chart icon shows how the daily report's calls
