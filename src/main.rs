@@ -72,6 +72,7 @@ fn main() {
             "scan" => scan::run(rest),
             "mcp" => mcp::run(rest),
             "watch" => watch::run(rest),
+            "replay" => mcp::replay::run(rest),
             _ => daily_report::run(rest),
         };
         std::process::exit(code);

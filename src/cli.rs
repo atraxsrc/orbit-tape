@@ -13,6 +13,7 @@ Commands:
   watch     Run the saved alerts without the app (systemd user service)
   mcp       MCP server for AI assistants (stdio)
   report    Run the daily routine through Claude Code
+  replay    Test the Roman Setup rules on a year of past candles
 
 Options:
   --indicator-path <file.ind>  Load an extra .ind indicator (repeatable)
@@ -32,7 +33,7 @@ pub enum Launch<'a> {
     Error(String),
 }
 
-const COMMANDS: [&str; 4] = ["scan", "watch", "mcp", "report"];
+const COMMANDS: [&str; 5] = ["scan", "watch", "mcp", "report", "replay"];
 
 pub fn parse(arguments: &[String]) -> Launch<'_> {
     if let Some(first) = arguments.first()

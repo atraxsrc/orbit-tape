@@ -15,7 +15,7 @@ mod routine;
 
 #[cfg(test)]
 pub(crate) use routine::GradedCall;
-pub(crate) use routine::{MAX_TRACK_DAYS, TrackRecord, journal};
+pub(crate) use routine::{MAX_TRACK_DAYS, TrackRecord, journal, replay};
 
 use crate::headless::{
     self, MAX_BARS, Market, PerpExchange, Series, alert_plots, coin, evaluate_alerts,
