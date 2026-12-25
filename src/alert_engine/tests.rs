@@ -14,6 +14,16 @@ plot(chart.close > chart.open, id = "up", title = "Up bar", alert = true)
 plot(chart.close < chart.open, id = "down", title = "Down bar", alert = true)
 "#;
 
+/// One condition that only reads 12H candles, and one that is true on every
+/// opening tick (open = close) but not on a real bar.
+const HTF_BAR: &str = r#"language(1)
+indicator("HTF Bar", id = "test.htf-bar", max_bars_back = 1)
+display(view = "plot", attachment = "overlay", layer_name = "HTF Bar")
+htfTf = input.string("720", "HTF timeframe")
+plot(htf.new_bar(htfTf), id = "htf_new", title = "New HTF candle", alert = true)
+plot(chart.close == chart.open, id = "flat", title = "Flat bar", alert = true)
+"#;
+
 fn ticker_info() -> TickerInfo {
     TickerInfo::new(
         Ticker::new("BTCUSDT", Exchange::BinanceLinear),
@@ -29,6 +39,7 @@ fn temp_paths(name: &str) -> Paths {
     let indicators = dir.join("indicators/test");
     std::fs::create_dir_all(&indicators).unwrap();
     std::fs::write(indicators.join("up-bar.ind"), UP_BAR).unwrap();
+    std::fs::write(indicators.join("htf-bar.ind"), HTF_BAR).unwrap();
     Paths {
         store: dir.join("alerts.json"),
         history: dir.join("alert-history.json"),
@@ -443,4 +454,224 @@ fn an_alert_added_while_running_does_not_fire_on_an_older_bar() {
             .any(|firing| firing.fired.bar_time == Some(klines[next].time.as_u64())),
         "{fired:?}"
     );
+}
+
+// --------------------------------------------------- higher-timeframe closes
+
+fn indicator_kind(indicator: &str, plot: Option<&str>) -> AlertKind {
+    AlertKind::Indicator {
+        indicator: indicator.to_owned(),
+        plot: plot.map(str::to_owned),
+        inputs: BTreeMap::new(),
+    }
+}
+
+/// Index of the first bar from `start` that opens a 12H candle.
+fn find_12h_open(klines: &[Kline], start: usize) -> usize {
+    (start..klines.len())
+        .find(|&index| klines[index].time.as_u64().is_multiple_of(12 * HOUR))
+        .unwrap()
+}
+
+/// The engine right after the bar before `index` closed, with the bars up to
+/// it already checked.
+fn at_open_of(core: &mut Core, klines: &[Kline], index: usize) -> Vec<Firing> {
+    let ticker = ticker_info().ticker;
+    let open = klines[index].time.as_u64();
+    core.series
+        .get_mut(&(ticker, Timeframe::H1))
+        .unwrap()
+        .checked = Some(open - 2 * HOUR);
+    core.on_candles(
+        ticker,
+        Timeframe::H1,
+        klines[..index].to_vec(),
+        open + 5_000,
+    )
+}
+
+#[test]
+fn htf_conditions_fire_at_the_htf_close_and_only_once() {
+    let paths = temp_paths("htf-close");
+    let klines = candles();
+    let index = find_12h_open(&klines, 2_100);
+    let open = klines[index].time.as_u64();
+    let mut core = core_with(
+        &paths,
+        vec![alert(
+            "htf",
+            indicator_kind("test.htf-bar", None),
+            Frequency::EveryBar,
+        )],
+        0,
+    );
+
+    let fired = at_open_of(&mut core, &klines, index);
+    let early: Vec<&Firing> = fired
+        .iter()
+        .filter(|firing| firing.fired.bar_time == Some(open))
+        .collect();
+    // "Flat bar" is true on the opening tick too, but reads the bar itself.
+    assert_eq!(early.len(), 1, "{fired:?}");
+    assert_eq!(early[0].fired.condition, "New HTF candle");
+    assert!(!early[0].fired.missed);
+    assert!(early[0].outgoing.body.contains("candle closed"));
+    assert!(!claim(&paths, fired).is_empty());
+
+    // The same bar closes an hour later: found again, not delivered again.
+    let again = core.on_candles(
+        ticker_info().ticker,
+        Timeframe::H1,
+        klines[index..=index].to_vec(),
+        open + HOUR + 5_000,
+    );
+    assert!(
+        again
+            .iter()
+            .any(|firing| firing.fired.condition == "New HTF candle"
+                && firing.fired.bar_time == Some(open)),
+        "{again:?}"
+    );
+    assert!(
+        claim(&paths, again)
+            .iter()
+            .all(|firing| firing.fired.condition != "New HTF candle")
+    );
+}
+
+#[test]
+fn an_htf_close_before_the_start_is_labelled_missed() {
+    let paths = temp_paths("htf-missed");
+    let klines = candles();
+    let index = find_12h_open(&klines, 2_100);
+    let open = klines[index].time.as_u64();
+    let started = open + 20 * 60_000;
+    let mut core = core_with(
+        &paths,
+        vec![alert(
+            "htf",
+            indicator_kind("test.htf-bar", Some("htf_new")),
+            Frequency::EveryBar,
+        )],
+        started,
+    );
+    let fired = core.on_candles(
+        ticker_info().ticker,
+        Timeframe::H1,
+        klines[..index].to_vec(),
+        started + 1_000,
+    );
+    assert_eq!(fired.len(), 1);
+    assert_eq!(fired[0].fired.bar_time, Some(open));
+    assert!(fired[0].fired.missed);
+}
+
+#[test]
+fn bars_that_end_no_htf_candle_are_not_previewed() {
+    let paths = temp_paths("htf-between");
+    let klines = candles();
+    let index = find_12h_open(&klines, 2_100) + 5;
+    let mut core = core_with(
+        &paths,
+        vec![alert(
+            "htf",
+            indicator_kind("test.htf-bar", Some("htf_new")),
+            Frequency::EveryBar,
+        )],
+        0,
+    );
+    assert!(at_open_of(&mut core, &klines, index).is_empty());
+}
+
+/// Firing early is only right if the bar never changes its mind: over the
+/// recorded candles, every `htf_` alert of Roman Setup reads the same on the
+/// opening tick of a 12H candle as on that bar once it closed.
+#[test]
+fn roman_htf_alerts_are_final_on_the_opening_tick() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let roman = headless::compile(&root.join("indicators/roman/roman-setup.ind")).unwrap();
+    let config = headless::indicator_config(&roman, &[]).unwrap();
+    let plots: Vec<String> = headless::alert_plots(&roman)
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|id| id.starts_with(headless::HTF_PLOT_PREFIX))
+        .collect();
+    assert_eq!(plots.len(), 4);
+
+    let info = ticker_info();
+    let klines = candles();
+    let mut instance = roman.instantiate(config.clone()).unwrap();
+    let mut ticks: HashMap<String, usize> = HashMap::new();
+    let mut closes = 0;
+    let mut early = None;
+    for (index, kline) in klines.iter().enumerate() {
+        let closed = instance
+            .evaluate_closed(headless::frame(index, kline, info))
+            .unwrap();
+        if let Some(tick) = early.take() {
+            closes += 1;
+            for id in &plots {
+                assert_eq!(is_true(&tick, id), is_true(&closed, id), "{id} bar {index}");
+                *ticks.entry(id.clone()).or_default() += usize::from(is_true(&tick, id));
+            }
+        } else {
+            // Never true away from a 12H close, so nothing is reported late.
+            assert!(index == 0 || plots.iter().all(|id| !is_true(&closed, id)));
+        }
+        let next_open = kline.time.as_u64() as i64 + HOUR as i64;
+        if headless::htf_candle_closes_at(&roman, &config, next_open) {
+            let close = kline.close.to_f64();
+            let mut tick = headless::frame(index + 1, kline, info);
+            tick.time = next_open;
+            tick.chart.open = Some(close);
+            tick.chart.high = Some(close);
+            tick.chart.low = Some(close);
+            tick.chart.volume = Some(0.0);
+            early = Some(instance.preview_open(tick).unwrap());
+        }
+    }
+    assert!(closes > 300, "{closes}");
+    assert!(
+        plots.iter().all(|id| ticks[id] > 0),
+        "every alert fired at least once: {ticks:?}"
+    );
+}
+
+/// Roman Setup's bias flip reaches the user at the 12H close.
+#[test]
+fn a_roman_bias_flip_fires_at_the_12h_close() {
+    let paths = temp_paths("roman-flip");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = root.join("indicators/roman/roman-setup.ind");
+    std::fs::copy(
+        &script,
+        paths.indicator_folders[0].join("test/roman-setup.ind"),
+    )
+    .unwrap();
+    let klines = candles();
+    let roman = headless::compile(&script).unwrap();
+    let config = headless::indicator_config(&roman, &[]).unwrap();
+    let mut flip = None;
+    headless::run_closed(&roman, &config, ticker_info(), &klines, |index, output| {
+        if index > 2_500 && flip.is_none() && is_true(output, "htf_bias_bullish") {
+            flip = Some(index);
+        }
+    })
+    .unwrap();
+    let flip = flip.unwrap();
+    let mut core = core_with(
+        &paths,
+        vec![alert(
+            "flip",
+            indicator_kind("roman.roman-setup", Some("htf_bias_bullish")),
+            Frequency::Once,
+        )],
+        0,
+    );
+    let fired = at_open_of(&mut core, &klines, flip);
+    assert_eq!(fired.len(), 1);
+    assert_eq!(fired[0].fired.bar_time, Some(klines[flip].time.as_u64()));
+    assert_eq!(fired[0].outgoing.summary, "BTCUSDT 1h: HTF bias -> Bullish");
+    // `once`: off right away, so the bar's close can't fire it again.
+    assert!(!core.store().get("flip").unwrap().enabled);
 }

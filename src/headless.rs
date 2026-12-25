@@ -467,6 +467,29 @@ pub fn run_closed(
     closed_instance(indicator, config, ticker_info, klines, visit).map(|_| ())
 }
 
+/// Alert plots with this ID prefix only read closed higher-timeframe candles,
+/// so they are final on the first tick after such a candle closes.
+pub const HTF_PLOT_PREFIX: &str = "htf_";
+
+/// Whether a candle of the indicator's higher timeframe (its `htfTf` input)
+/// closes at `time` (Unix milliseconds). False without that input.
+pub fn htf_candle_closes_at(
+    indicator: &CompiledIndicator,
+    config: &IndicatorConfig,
+    time: i64,
+) -> bool {
+    indicator
+        .descriptor
+        .inputs
+        .iter()
+        .find(|input| input.id == "htfTf")
+        .and_then(|input| match config.value(input) {
+            InputValue::String(timeframe) => indicator_engine::htf_closes_at(&timeframe, time),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
 /// Runs the indicator over every candle as a closed bar, then previews the
 /// opening tick of the next bar, which opens at `next_open`: a placeholder
 /// at the last close (open = high = low = close, no volume), the way a live

@@ -200,7 +200,10 @@ alerts made in the app are saved there too.
 - **Indicator alerts** run an installed indicator (with your inputs) on the
   closed bars of their timeframe, a few seconds after each bar closes, and
   fire when one of its alert conditions (`plot(..., alert = true)`) is true.
-  Leave out `alert` to fire on any of them.
+  Leave out `alert` to fire on any of them. Conditions that only read
+  higher-timeframe candles (plot IDs starting with `htf_` in an indicator
+  with an `htfTf` input, e.g. Roman Setup's bias flips and SFPs) fire right
+  after that candle closes, not a bar later: at 00:00 and 12:00 UTC for 12H.
 - **`every_bar`** ("every time", the default) keeps going until you delete
   the alert: price alerts fire on every cross, at most once per bar of their
   timeframe (staying past the level does not fire again), indicator alerts

@@ -72,6 +72,11 @@ Open the file in any editor. The language basics:
   rest of the app in dark and light mode.
 - `plot(condition, alert = true)` on a boolean series turns it into an alert:
   a desktop notification when it is true on a newly closed bar.
+- A saved alert (`create_alert`) reports a condition as soon as a
+  higher-timeframe candle closes if its plot ID starts with `htf_` and the
+  timeframe is an input named `htfTf`. Use that prefix only for conditions
+  built from `htf.*` candles alone: one that also reads the chart bar could
+  still change before the bar closes.
 - `htf.bars("720")` reads closed candles of a higher timeframe (here 12H).
 
 The full reference is [LANGUAGE.md](../indicator-engine/LANGUAGE.md). The
