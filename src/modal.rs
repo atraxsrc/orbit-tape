@@ -6,6 +6,7 @@ pub mod pane;
 pub mod reports;
 pub mod settings;
 pub mod theme_editor;
+pub mod track_record;
 
 use iced::widget::{container, mouse_area, opaque, stack};
 use iced::{Alignment, Element, Length, padding};

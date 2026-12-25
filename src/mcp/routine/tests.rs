@@ -704,3 +704,56 @@ fn bars_closed_after_the_run_cutoff_are_dropped() {
     assert_eq!(cutoff % hour, 0);
     assert!(chrono::Utc::now().timestamp_millis() - cutoff < hour);
 }
+
+#[test]
+fn recorded_btc_calls_enter_on_the_mss_bar_only() {
+    let server = okx_server(crate::mcp::tests::paths());
+    let roman = server.roman();
+    let series = block_on(server.hourly("BTC", false, PerpExchange::Okx, 6000)).unwrap();
+    let shifts = structure_shifts(&roman.as_ref().unwrap().1, "BTC", None, &series).unwrap();
+    assert_eq!(shifts.len(), series.klines.len());
+    let bars = journal_bars(&series);
+    // The first MSS up after the warm-up whose bar before traded lower.
+    let mss = (DEFAULT_RUN_BARS..bars.len())
+        .find(|&bar| shifts[bar].up && bars[bar - 1].low < bars[bar].close)
+        .expect("an MSS up in the recording");
+    let entry = bars[mss - 1].low;
+    let risk = entry * 0.05;
+    let call = |status: &str| journal::Call {
+        id: status.to_owned(),
+        recorded_ms: bars[mss - 1].time,
+        kind: journal::Kind::Setup,
+        coin: "BTC".to_owned(),
+        market: "perp".to_owned(),
+        exchange: "okx".to_owned(),
+        direction: "long".to_owned(),
+        status: Some(status.to_owned()),
+        price: entry,
+        entry: Some(entry),
+        stop: Some(entry - risk),
+        t1: Some(entry + risk),
+        t2: None,
+        bull_level: None,
+        bear_level: None,
+        tags: Vec::new(),
+        note: String::new(),
+    };
+    let grade = |roman: &Result<(String, CompiledIndicator), String>| {
+        let calls = [call("WATCH"), call("LIVE")];
+        let now = bars.last().unwrap().time + HOUR_MS;
+        block_on(server.grade_coin("perp", "okx", "BTC", &calls, roman, None, now)).unwrap()
+    };
+    let (graded, error) = grade(&roman);
+    assert_eq!(error, None);
+    let filled = |index: usize| graded[index].confirmed.as_ref().unwrap().filled_ms;
+    // WATCH waits for the MSS bar's close; LIVE and the touch grade do not.
+    assert_eq!(filled(0), Some(bars[mss].time));
+    assert_eq!(filled(1), Some(bars[mss - 1].time));
+    assert_eq!(graded[0].touch.filled_ms, Some(bars[mss - 1].time));
+
+    // Without the indicator the touch grade is still there.
+    let (graded, error) = grade(&Err("no indicator".to_owned()));
+    assert_eq!(error.as_deref(), Some("no indicator"));
+    assert!(graded.iter().all(|call| call.confirmed.is_none()));
+    assert_eq!(graded[0].touch.filled_ms, Some(bars[mss - 1].time));
+}

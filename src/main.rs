@@ -181,6 +181,7 @@ struct OrbitTape {
     started_at: std::time::SystemTime,
     /// "Delete all" in the report list waits for a confirm.
     reports_confirm_all: bool,
+    track_record: modal::track_record::State,
     window_scale_factors: window::WindowScaleFactors,
     network: Deferred<data::Network>,
 }
@@ -216,6 +217,7 @@ enum Message {
     PollCosmicTheme,
     AlertHistory(modal::alert_history::Message),
     Reports(modal::reports::Message),
+    TrackRecord(modal::track_record::Message),
     /// Indicator source files changed on disk (debounced).
     IndicatorFilesChanged,
     IndicatorsReloaded(Result<data::chart::kline::indicators::IndicatorReloadReport, String>),
@@ -296,6 +298,7 @@ impl OrbitTape {
             last_reports_scan: std::time::Instant::now(),
             started_at: std::time::SystemTime::now(),
             reports_confirm_all: false,
+            track_record: modal::track_record::State::default(),
             network_editor: NetworkEditor::new(&network),
             network,
         };
@@ -687,6 +690,7 @@ impl OrbitTape {
             Message::IndicatorsReloaded(result) => self.indicators_reloaded(result),
             Message::AlertHistory(message) => return self.update_alert_history(message),
             Message::Reports(message) => return self.update_reports(message),
+            Message::TrackRecord(message) => return self.update_track_record(message),
             Message::ThemeEditor(msg) => {
                 let action = self.theme_editor.update(msg, &self.theme);
 
@@ -839,6 +843,11 @@ impl OrbitTape {
                         self.reports.refresh();
                         self.sidebar
                             .mark_reports_seen(self.reports.last_change_ms());
+                    }
+                    Some(screen::sidebar::Action::MenuChanged(Some(
+                        sidebar::Menu::TrackRecord,
+                    ))) if self.track_record.is_stale() => {
+                        return self.load_track_record();
                     }
                     Some(screen::sidebar::Action::MenuChanged(_)) => {}
                     Some(screen::sidebar::Action::TickerSelected(ticker_info, content)) => {
@@ -1114,6 +1123,26 @@ impl OrbitTape {
                 .notifications
                 .push(Toast::error(format!("Could not save the alerts: {error}"))),
         }
+    }
+
+    /// Grades the recorded calls in the background, unless that is running.
+    fn load_track_record(&mut self) -> Task<Message> {
+        if !self.track_record.start_loading() {
+            return Task::none();
+        }
+        Task::perform(mcp::load_track_record(), |result| {
+            Message::TrackRecord(modal::track_record::Message::Loaded(result.map(Arc::new)))
+        })
+    }
+
+    fn update_track_record(&mut self, message: modal::track_record::Message) -> Task<Message> {
+        use modal::track_record::Message as Track;
+        match message {
+            Track::Refresh => return self.load_track_record(),
+            Track::Loaded(result) => self.track_record.finish_loading(result),
+            Track::SetGrading(grading) => self.track_record.set_grading(grading),
+        }
+        Task::none()
     }
 
     fn update_reports(&mut self, message: modal::reports::Message) -> Task<Message> {
@@ -1823,6 +1852,21 @@ impl OrbitTape {
                         self.reports_confirm_all,
                     )
                     .map(Message::Reports),
+                    Message::Sidebar(screen::sidebar::Message::ToggleSidebarMenu(None)),
+                    padding,
+                    Alignment::Start,
+                    align_x,
+                )
+            }
+            sidebar::Menu::TrackRecord => {
+                let (align_x, padding) = match sidebar_pos {
+                    sidebar::Position::Left => (Alignment::Start, padding::left(44).top(172)),
+                    sidebar::Position::Right => (Alignment::End, padding::right(44).top(172)),
+                };
+
+                dashboard_modal(
+                    base,
+                    self.track_record.view().map(Message::TrackRecord),
                     Message::Sidebar(screen::sidebar::Message::ToggleSidebarMenu(None)),
                     padding,
                     Alignment::Start,

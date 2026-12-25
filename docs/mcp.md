@@ -91,7 +91,7 @@ a desktop theme role such as `theme.danger` (`theme.text@f0` with alpha).
 | `btc_cycle` | BTC's 4-year cycle: days since the 2024 halving and the all-time high, drawdown, the low since the high, weekly RSI(14), distance from the 200-week average and weeks closed under it, next to the 2013-2015, 2017-2018 and 2021-2022 cycles (halving to high, high to bottom, drawdown, weekly RSI and 200-week distance at the bottom), each at the same number of days after its high as today, and the bottom price and date this cycle would reach with each one's drawdown and timing. Past cycles come from a built-in weekly BTC/USD table (Bitstamp, rebuilt with `scripts/btc-history.py`), the current one from OKX BTC-USDT. Close, drawdown and the 200-week distance use the last closed 1h close (`as_of_bar_utc`), the same price as `spot_status`, so both give the same distance. | none |
 | `market_structure` | One coin's structure per timeframe, from candles and no indicator: swing highs and lows (HH, LH, HL, LL), trend (a close past the last swing overrides the swing read), the last break of structure, the range and where price sits in it, ATR and its percentile, stretch (RSI, distance from SMA20 and 5-bar move in ATRs), volume climaxes, RSI divergences, and support and resistance from clustered swings with touches. | `coin`, `market` (`perp` default or `spot`), `exchange`, `timeframes` (default `1w`, `1d`, `4h`; also `1h`) |
 | `record_calls` | Saves the report's calls to `journal.jsonl`: setups (direction, entry, stop, T1, T2, status) and reads (bias with the levels that would confirm the bull and bear case), with context tags. The same call within 20 hours is skipped. | `calls` |
-| `track_record` | Grades the saved calls against the 1h candles since: setups filled or not, then stopped, T1 or T2 (a bar reaching both counts as the stop), R result and best/worst excursion; reads by which confirm level traded first. A summary by direction, status and tag. | `days` (default 60), `coin` |
+| `track_record` | Grades the saved calls against the 1h candles since: setups filled or not, then stopped, T1 or T2 (a bar reaching both counts as the stop), R result and best/worst excursion; reads by which confirm level traded first. A summary by direction, status, tag and coin. `confirmed_summary` and each setup's `confirmed` grade are stricter: a WATCH setup enters only at the close of a bias-aligned 1h MSS within 24 bars of the touch (a LIVE one had its MSS and fills on a touch within 24 bars), not once the stop or target came first, closes in full at T1 or the stop, and pays 0.1% for fees and slippage. | `days` (default 60), `coin` |
 | `spot_status` | The plan's spot accumulation on OKX spot: price against the reference price, the next level below, RSI 1D and 1W, against SMA200 1W, monthly buys done and next (skipped dates do not count), lump-sum parts left and how they are spread after the last date, and whether today is a SPOT ZONE, with the reasons. A dip through an unused buy level in the last 24 hours (the lowest low of the last 24 closed 1h bars) counts even when price is back above it: `low_24h`, that part's `crossed_24h`, and a reason that says it was crossed. | `date` (default today) |
 
 Indicators are found by `.ind` path, ID (`roman.roman-setup`), short name
@@ -171,7 +171,11 @@ saves the answer to `~/.local/share/orbit-tape/reports/YYYY-MM-DD.md`
 (readable by you only) and sends it to the desktop and/or ntfy (the plan's
 `alert_channel`, or `--channel`). A failed run is sent too, with the reason.
 In the app, the sidebar's paper icon lists the saved reports and opens them
-in a Daily Report pane.
+in a Daily Report pane. The chart icon below it opens the track record: the
+share of setups that were right and wrong, the running total in R, splits by
+direction, weekly trend, status and coin, and Claude's own bias calls apart
+from the setups. It shows the stricter grade first and says so while there are
+fewer than 100 decided setups, which is too few to judge.
 Each run uses the Claude plan or API key `claude` is logged in with, and the
 plan's `model` (default `sonnet`, cheaper than the default model; `--model`
 overrides it for one run). The timer is off until you turn it on:

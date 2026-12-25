@@ -59,9 +59,13 @@ capitulation), divergences, nearest support and resistance; (c) a bull \
 case and a bear case, each with the level that would confirm it (a \
 reclaim of resistance, a loss of support, the if_this_cycle_matched \
 range); (d) if the plan has spot levels, where they sit against that \
-context; (e) \"Track record:\" from track_record in one line: wins, losses \
-and total R, and what the tags show worked or failed (or \"none yet\"), \
-and let it shape how much weight you give each setup. Say how sure the \
+context; (e) \"Track record:\" from track_record in one line, from its \
+confirmed_summary: wins, losses and total R, and what the tags show worked \
+or failed (or \"none yet\"), \"too few to judge\" while \
+enough_setups_to_judge is false, then your own BTC reads apart from it \
+(reads_right and reads_wrong in summary); let both shape how much weight you \
+give each setup and your BTC read, and when most of your reads were wrong, \
+make the read neutral unless the bull or bear level has traded. Say how sure the \
 read is; three past cycles are a small sample \
 and history does not repeat exactly. Analysis, never an order.
    - LIVE setups first, in roman_setups' live order (it is ranked). The first \
