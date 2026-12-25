@@ -131,12 +131,16 @@ impl State {
             None => content,
         };
 
-        container(scrollable(content.padding(iced::padding::right(12))).height(Length::Shrink))
-            .width(470)
-            .max_height(720)
-            .padding(16)
-            .style(style::dashboard_modal)
-            .into()
+        container(
+            scrollable(content.padding(iced::padding::right(12)))
+                .direction(scrollable::Direction::Vertical(style::thin_scrollbar()))
+                .height(Length::Shrink),
+        )
+        .width(470)
+        .max_height(720)
+        .padding(16)
+        .style(style::dashboard_modal)
+        .into()
     }
 
     fn scores_view<'a>(&'a self, scores: &'a Scores) -> Element<'a, Message> {

@@ -79,6 +79,7 @@ pub fn view(library: &Library, seen_ms: u64, confirm_all: bool) -> Element<'_, M
                 .spacing(12)
                 .padding(iced::padding::right(12)),
         )
+        .direction(scrollable::Direction::Vertical(style::thin_scrollbar()))
         .height(Length::Shrink),
     )
     .width(380)

@@ -1064,6 +1064,13 @@ pub fn ticker_card_bar(theme: &Theme, color_alpha: f32) -> Style {
 }
 
 // Scrollable
+/// The app's one scrollbar size: as thin as the watchlist's.
+pub fn thin_scrollbar() -> widget::scrollable::Scrollbar {
+    widget::scrollable::Scrollbar::new()
+        .width(3)
+        .scroller_width(3)
+}
+
 pub fn scroll_bar(theme: &Theme, status: widget::scrollable::Status) -> widget::scrollable::Style {
     let palette = theme.extended_palette();
 

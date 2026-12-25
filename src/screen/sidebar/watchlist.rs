@@ -517,10 +517,7 @@ pub fn view<'a>(
     let content = content.push(columns).push(
         scrollable(rows)
             .direction(scrollable::Direction::Vertical(
-                scrollable::Scrollbar::new()
-                    .width(3)
-                    .scroller_width(3)
-                    .spacing(3),
+                crate::style::thin_scrollbar().spacing(3),
             ))
             .height(Length::Fill),
     );
@@ -642,10 +639,7 @@ fn search_view<'a>(
         bar,
         scrollable(rows)
             .direction(scrollable::Direction::Vertical(
-                scrollable::Scrollbar::new()
-                    .width(3)
-                    .scroller_width(3)
-                    .spacing(3),
+                crate::style::thin_scrollbar().spacing(3),
             ))
             .height(Length::Fill),
     ]

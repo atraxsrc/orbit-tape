@@ -1500,11 +1500,17 @@ impl DrawingTools {
             ])
         };
 
-        iced::widget::container(iced::widget::scrollable(content).height(iced::Length::Fill))
-            .style(style::chart_sidebar_container)
-            .width(OBJECT_LIST_SIDEBAR_WIDTH)
-            .height(iced::Length::Fill)
-            .padding([4, 6])
+        iced::widget::container(
+            iced::widget::scrollable(content)
+                .direction(iced::widget::scrollable::Direction::Vertical(
+                    style::thin_scrollbar(),
+                ))
+                .height(iced::Length::Fill),
+        )
+        .style(style::chart_sidebar_container)
+        .width(OBJECT_LIST_SIDEBAR_WIDTH)
+        .height(iced::Length::Fill)
+        .padding([4, 6])
     }
 
     fn view_tools_sidebar<'a, Message>(

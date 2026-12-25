@@ -201,9 +201,7 @@ impl ViewState {
 
         let scrollable = scrollable::Scrollable::with_direction(
             available_column,
-            scrollable::Direction::Vertical(
-                scrollable::Scrollbar::new().width(4).scroller_width(4),
-            ),
+            scrollable::Direction::Vertical(crate::style::thin_scrollbar()),
         )
         .id(self.scroll_id())
         .height(Length::Fill)

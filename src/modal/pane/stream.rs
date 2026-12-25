@@ -516,9 +516,7 @@ impl Modifier {
 
                 container(scrollable::Scrollable::with_direction(
                     basis_selection_column,
-                    scrollable::Direction::Vertical(
-                        scrollable::Scrollbar::new().width(4).scroller_width(4),
-                    ),
+                    scrollable::Direction::Vertical(style::thin_scrollbar()),
                 ))
                 .max_width(240)
                 .padding(16)
@@ -602,9 +600,7 @@ impl Modifier {
 
                     container(scrollable::Scrollable::with_direction(
                         ticksizes_column,
-                        scrollable::Direction::Vertical(
-                            scrollable::Scrollbar::new().width(4).scroller_width(4),
-                        ),
+                        scrollable::Direction::Vertical(style::thin_scrollbar()),
                     ))
                     .max_width(240)
                     .padding(16)

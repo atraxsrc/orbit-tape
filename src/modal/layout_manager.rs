@@ -412,9 +412,7 @@ impl LayoutManager {
 
         scrollable::Scrollable::with_direction(
             content,
-            scrollable::Direction::Vertical(
-                scrollable::Scrollbar::new().width(8).scroller_width(6),
-            ),
+            scrollable::Direction::Vertical(style::thin_scrollbar()),
         )
         .into()
     }
