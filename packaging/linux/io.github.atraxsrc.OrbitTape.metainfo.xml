@@ -57,6 +57,13 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.13.18" date="2026-12-25">
+      <description>
+        <p>Roman Setup 8.0 only counts a retest that touches the broken
+        level, so fewer signals fire on stale setups. The bar countdown
+        shows days, and on weekly charts it runs to the real close.</p>
+      </description>
+    </release>
     <release version="0.13.17" date="2026-12-18">
       <description>
         <p>Daily reports no longer start with Claude's note about the

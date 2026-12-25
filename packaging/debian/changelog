@@ -1,3 +1,16 @@
+orbit-tape (0.13.18-1) unstable; urgency=medium
+
+  * Roman Setup 8.0: a retest of the broken 12H level only counts when a bar
+    touches the level, and the bar that breaks a zone is no longer a tap of
+    the new breaker. The filter arms less often, so there are fewer 1h MSS
+    signals and fewer LIVE setups. Matches rev 8 of the Pine script on
+    TradingView. Copy the new roman-setup.ind over an installed one.
+  * Charts: the bar countdown shows days and hours from a day up ("3d 07h").
+    On weekly charts it runs to the real close: Monday 00:00 UTC on most
+    exchanges, Thursday on Hyperliquid.
+
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Fri, 25 Dec 2026 05:45:00 +0100
+
 orbit-tape (0.13.17-1) unstable; urgency=medium
 
   * Daily reports: a note from Claude about the run at the start of a
