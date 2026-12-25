@@ -554,3 +554,34 @@ impl Sidebar {
         self.tickers_table.is_metadata_loading()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exchange::Ticker;
+    use exchange::adapter::{AdapterHandles, Exchange};
+
+    #[test]
+    fn a_starred_ticker_the_exchange_dropped_can_be_removed() {
+        let ticker = |symbol| Ticker::new(symbol, Exchange::OkexLinear);
+        let (kept, dropped) = (ticker("BTC-USDT-SWAP"), ticker("PNUT-USDT-SWAP"));
+        let saved = data::Sidebar {
+            tickers_table: Some(data::tickers_table::Settings {
+                favorited_tickers: vec![kept, dropped],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let handles = AdapterHandles::spawn_venues(&reqwest::Client::new(), [], None);
+        // No market data arrives, so neither ticker has a row.
+        let (mut sidebar, _) = Sidebar::new(&saved, false, handles);
+        assert_eq!(sidebar.state.watchlist.len(), 2);
+
+        let _ = sidebar.update(Message::PaneWatchlist(
+            watchlist::Message::Unstar(dropped),
+            None,
+        ));
+        assert_eq!(sidebar.state.watchlist.len(), 1);
+        assert_eq!(sidebar.tickers_table.settings().favorited_tickers, [kept]);
+    }
+}

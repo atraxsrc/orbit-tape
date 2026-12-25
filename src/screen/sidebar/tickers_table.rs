@@ -450,15 +450,14 @@ impl TickersTable {
     }
 
     fn favorite_ticker(&mut self, ticker: Ticker) {
+        // A starred ticker can have no row, for example after the exchange
+        // delisted it.
+        let is_favorited = !self.favorited_tickers.remove(&ticker);
+        if is_favorited {
+            self.favorited_tickers.insert(ticker);
+        }
         if let Some(&idx) = self.row_index.get(&ticker) {
-            let row = &mut self.ticker_rows[idx];
-            row.is_favorited = !row.is_favorited;
-
-            if row.is_favorited {
-                self.favorited_tickers.insert(ticker);
-            } else {
-                self.favorited_tickers.remove(&ticker);
-            }
+            self.ticker_rows[idx].is_favorited = is_favorited;
         }
     }
 
