@@ -446,6 +446,19 @@ impl Sidebar {
             )
         };
 
+        let track_record_btn = {
+            let is_active = self.is_menu_active(sidebar::Menu::TrackRecord);
+            button_with_tooltip(
+                icon_text(Icon::ChartOutline, 14)
+                    .width(24)
+                    .align_x(Alignment::Center),
+                Message::ToggleSidebarMenu(Some(sidebar::Menu::TrackRecord)),
+                Some("Track record"),
+                tooltip_position,
+                move |theme, status| crate::style::button::transparent(theme, status, is_active),
+            )
+        };
+
         let watchlist_button = {
             let is_open = self.state.watchlist.open;
             button_with_tooltip(
@@ -466,6 +479,7 @@ impl Sidebar {
             audio_btn,
             alerts_btn,
             reports_btn,
+            track_record_btn,
             space::vertical(),
             settings_modal_button,
         ]

@@ -14,6 +14,14 @@ const DUPLICATE_HOURS: i64 = 20;
 /// Entries within this % of each other count as the same.
 const DUPLICATE_PCT: f64 = 0.5;
 const HOUR_MS: i64 = 3_600_000;
+/// The confirmed grade: an entry needs a 1h MSS within this many bars of the
+/// touch (the same window that makes a setup LIVE).
+pub const CONFIRM_BARS: usize = 24;
+/// The confirmed grade: fees and slippage for the whole trade, in % of its
+/// size.
+pub const COST_PCT: f64 = 0.1;
+/// Fewer decided setups than this say little about the true rate.
+pub const ENOUGH_SETUPS: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -318,6 +326,163 @@ fn grade_setup(call: &Call, bars: &[Bar], last: f64, graded: &mut Graded) {
     graded.worst_r = Some(worst);
 }
 
+/// Where the confirmed grade enters: the first bar of the trade, the price,
+/// and whether that bar's own range came partly before the entry.
+struct Entry {
+    bar: usize,
+    price: f64,
+    mid_bar: bool,
+}
+
+/// Grades a setup the way it is meant to be traded. `confirms` says per bar
+/// whether a 1h MSS in the setup's direction closed on it.
+///
+/// - A LIVE setup already had its MSS: a touch of the entry within
+///   [`CONFIRM_BARS`] fills there. Any other touch needs an MSS within that
+///   many bars, and enters at that bar's close.
+/// - No entry when the stop or the target is reached first, or when the
+///   target leaves nothing after costs.
+/// - The whole position closes at T1 (T2 without one) or the stop, whichever
+///   comes first, less [`COST_PCT`].
+///
+/// None for a read.
+pub fn grade_confirmed(call: &Call, bars: &[Bar], confirms: &[bool]) -> Option<Graded> {
+    if call.kind != Kind::Setup {
+        return None;
+    }
+    // Shares the call's fields; the outcome is set below.
+    let mut graded = grade(call, bars);
+    graded.outcome = "no entry".to_owned();
+    graded.r = None;
+    graded.best_r = None;
+    graded.worst_r = None;
+    graded.filled_ms = None;
+    graded.closed_ms = None;
+    let (Some(_), Some(stop)) = (call.entry, call.stop) else {
+        return Some(graded);
+    };
+    let target = call.t1.or(call.t2);
+    let entry = match confirmed_entry(call, bars, confirms) {
+        Ok(Some(entry)) => entry,
+        Ok(None) => {
+            graded.outcome = "waiting".to_owned();
+            return Some(graded);
+        }
+        Err(()) => return Some(graded),
+    };
+    let long = call.direction == "long";
+    let gain = |price: f64| {
+        if long {
+            price - entry.price
+        } else {
+            entry.price - price
+        }
+    };
+    let risk = -gain(stop);
+    let cost = entry.price * COST_PCT / 100.0;
+    let r = |price: f64| (gain(price) - cost) / risk;
+    if risk <= 0.0 || target.is_some_and(|target| r(target) <= 0.0) {
+        return Some(graded);
+    }
+
+    // An MSS entry is at its bar's close, so the trade starts on the next.
+    let first = if entry.mid_bar {
+        entry.bar
+    } else {
+        entry.bar + 1
+    };
+    graded.filled_ms = Some(bars[entry.bar].time);
+    let (mut best, mut worst) = (r(entry.price), r(entry.price));
+    for (index, bar) in bars.iter().enumerate().skip(first) {
+        let (favourable, adverse) = if long {
+            (bar.high, bar.low)
+        } else {
+            (bar.low, bar.high)
+        };
+        worst = worst.min(r(adverse));
+        if gain(adverse) <= gain(stop) {
+            graded.outcome = "stopped".to_owned();
+            graded.r = Some(r(stop));
+            graded.closed_ms = Some(bar.time);
+            break;
+        }
+        // The fill bar's best price may have come before the fill.
+        if entry.mid_bar && index == entry.bar {
+            continue;
+        }
+        best = best.max(r(favourable));
+        if let Some(target) = target
+            && gain(favourable) >= gain(target)
+        {
+            graded.outcome = if call.t1.is_some() { "t1" } else { "t2" }.to_owned();
+            graded.r = Some(r(target));
+            graded.closed_ms = Some(bar.time);
+            break;
+        }
+    }
+    if graded.closed_ms.is_none() {
+        graded.outcome = "open".to_owned();
+        graded.r = bars.last().map(|bar| r(bar.close));
+    }
+    graded.best_r = Some(best);
+    graded.worst_r = Some(worst);
+    Some(graded)
+}
+
+/// The confirmed entry: none yet (`Ok(None)`), or never (`Err`) because the
+/// stop or the target came first.
+fn confirmed_entry(call: &Call, bars: &[Bar], confirms: &[bool]) -> Result<Option<Entry>, ()> {
+    let (Some(level), Some(stop)) = (call.entry, call.stop) else {
+        return Err(());
+    };
+    let long = call.direction == "long";
+    let live = call.status.as_deref() == Some("LIVE");
+    let mut touched: Option<usize> = None;
+    for (index, bar) in bars.iter().enumerate() {
+        let reaches = |price: f64| {
+            if long {
+                bar.low <= price
+            } else {
+                bar.high >= price
+            }
+        };
+        if reaches(level) {
+            if live && index < CONFIRM_BARS {
+                return Ok(Some(Entry {
+                    bar: index,
+                    price: level,
+                    mid_bar: true,
+                }));
+            }
+            touched = Some(index);
+        }
+        if reaches(stop) {
+            return Err(());
+        }
+        let Some(touch) = touched else {
+            continue;
+        };
+        if confirms.get(index).copied().unwrap_or(false) && index - touch < CONFIRM_BARS {
+            return Ok(Some(Entry {
+                bar: index,
+                price: bar.close,
+                mid_bar: false,
+            }));
+        }
+        let at_target = call.t1.or(call.t2).is_some_and(|target| {
+            if long {
+                bar.high >= target
+            } else {
+                bar.low <= target
+            }
+        });
+        if at_target && index > touch {
+            return Err(());
+        }
+    }
+    Ok(None)
+}
+
 fn grade_read(call: &Call, bars: &[Bar], graded: &mut Graded) {
     let first = bars.iter().find_map(|bar| {
         let bull = call.bull_level.is_some_and(|level| bar.high >= level);
@@ -366,6 +531,8 @@ pub struct Tally {
     pub losses: usize,
     /// Wins out of closed (won or stopped) setups, %.
     pub win_rate_pct: Option<f64>,
+    /// Where the true rate probably lies (95%), were the setups independent.
+    pub win_rate_range_pct: Option<(f64, f64)>,
     /// Sum of R over closed setups.
     pub total_r: f64,
     pub average_r: Option<f64>,
@@ -389,8 +556,30 @@ impl Tally {
         }
         let decided = self.wins + self.losses;
         self.win_rate_pct = (decided > 0).then(|| self.wins as f64 / decided as f64 * 100.0);
+        self.win_rate_range_pct = win_rate_range(self.wins, decided);
         self.average_r = (decided > 0).then(|| self.total_r / decided as f64);
     }
+
+    pub fn decided(&self) -> usize {
+        self.wins + self.losses
+    }
+}
+
+/// The 95% Wilson score interval of `wins` out of `decided`, in %.
+fn win_rate_range(wins: usize, decided: usize) -> Option<(f64, f64)> {
+    if decided == 0 {
+        return None;
+    }
+    const Z: f64 = 1.96;
+    let n = decided as f64;
+    let rate = wins as f64 / n;
+    let scale = 1.0 + Z * Z / n;
+    let center = (rate + Z * Z / (2.0 * n)) / scale;
+    let half = Z * (rate * (1.0 - rate) / n + Z * Z / (4.0 * n * n)).sqrt() / scale;
+    Some((
+        (center - half).max(0.0) * 100.0,
+        (center + half).min(1.0) * 100.0,
+    ))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -399,12 +588,13 @@ pub struct Summary {
     pub by_direction: std::collections::BTreeMap<String, Tally>,
     pub by_status: std::collections::BTreeMap<String, Tally>,
     pub by_tag: std::collections::BTreeMap<String, Tally>,
+    pub by_coin: std::collections::BTreeMap<String, Tally>,
     pub reads: usize,
     pub reads_right: usize,
     pub reads_wrong: usize,
 }
 
-pub fn summary(graded: &[Graded]) -> Summary {
+pub fn summary<'a>(graded: impl IntoIterator<Item = &'a Graded>) -> Summary {
     let mut out = Summary::default();
     for call in graded {
         match call.kind {
@@ -414,6 +604,7 @@ pub fn summary(graded: &[Graded]) -> Summary {
                     .entry(call.direction.clone())
                     .or_default()
                     .add(call);
+                out.by_coin.entry(call.coin.clone()).or_default().add(call);
                 if let Some(status) = &call.status {
                     out.by_status.entry(status.clone()).or_default().add(call);
                 }
@@ -564,6 +755,91 @@ mod tests {
                 .contains("wrong side")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 100 with a stop at 90 and T1 at 120: 2R, less 0.01R of costs.
+    fn confirmed(status: &str, ranges: &[(f64, f64)], mss: &[usize]) -> Graded {
+        let mut call = setup("long", 100.0, 90.0, 120.0, Some(150.0));
+        call.status = Some(status.to_owned());
+        let flags: Vec<bool> = (0..ranges.len())
+            .map(|index| mss.contains(&index))
+            .collect();
+        grade_confirmed(&call, &bars(ranges), &flags).unwrap()
+    }
+
+    #[test]
+    fn a_touch_without_an_mss_is_no_trade() {
+        // Touched, then stopped: the touch grade loses 1R, this one nothing.
+        let graded = confirmed("WATCH", &[(99.0, 105.0), (89.0, 101.0)], &[]);
+        assert_eq!((graded.outcome.as_str(), graded.r), ("no entry", None));
+        assert_eq!(graded.filled_ms, None);
+        // Touched, then straight to the target: missed.
+        let graded = confirmed("WATCH", &[(99.0, 105.0), (101.0, 121.0)], &[]);
+        assert_eq!(graded.outcome, "no entry");
+        // Touched and nothing since.
+        let graded = confirmed("WATCH", &[(99.0, 105.0), (101.0, 104.0)], &[]);
+        assert_eq!(graded.outcome, "waiting");
+        // An MSS before any touch, or too long after it, does not count.
+        let graded = confirmed("WATCH", &[(104.0, 108.0), (99.0, 105.0)], &[0]);
+        assert_eq!(graded.outcome, "waiting");
+        let mut late = vec![(99.0, 105.0)];
+        late.resize(CONFIRM_BARS + 1, (102.0, 108.0));
+        let graded = confirmed("WATCH", &late, &[CONFIRM_BARS]);
+        assert_eq!(graded.outcome, "waiting");
+        let graded = confirmed("WATCH", &late, &[CONFIRM_BARS - 1]);
+        assert_eq!(graded.outcome, "open");
+    }
+
+    #[test]
+    fn an_mss_entry_pays_its_close_and_costs_and_leaves_at_t1() {
+        // Entry at the MSS bar's close, (108 + 102) / 2 = 105: 15 risked.
+        let ranges = [(99.0, 105.0), (102.0, 108.0), (104.0, 155.0)];
+        let graded = confirmed("WATCH", &ranges, &[1]);
+        assert_eq!(graded.outcome, "t1");
+        // T1, not the T2 the same bar reached: (120 - 105 - 0.105) / 15.
+        assert!((graded.r.unwrap() - 0.993).abs() < 1e-9, "{graded:?}");
+        let graded = confirmed("WATCH", &[ranges[0], ranges[1], (89.0, 121.0)], &[1]);
+        assert_eq!(graded.outcome, "stopped");
+        assert!((graded.r.unwrap() + 1.007).abs() < 1e-9, "{graded:?}");
+        // The close is past T1: nothing left to earn.
+        let graded = confirmed("WATCH", &[(99.0, 105.0), (114.0, 128.0)], &[1]);
+        assert_eq!(graded.outcome, "no entry");
+    }
+
+    #[test]
+    fn a_live_setup_fills_on_a_touch_while_its_mss_is_fresh() {
+        let graded = confirmed("LIVE", &[(104.0, 108.0), (99.0, 121.0)], &[]);
+        // The bar's high may have come before the fill.
+        assert_eq!(graded.outcome, "open");
+        let graded = confirmed("LIVE", &[(99.0, 105.0), (101.0, 121.0)], &[]);
+        assert_eq!(graded.outcome, "t1");
+        assert!((graded.r.unwrap() - 1.99).abs() < 1e-9, "{graded:?}");
+        let graded = confirmed("LIVE", &[(89.0, 105.0)], &[]);
+        assert_eq!(graded.outcome, "stopped");
+        // A day later the MSS is old: a new one is needed.
+        let mut late = vec![(104.0, 108.0); CONFIRM_BARS];
+        late.push((99.0, 105.0));
+        assert_eq!(confirmed("LIVE", &late, &[]).outcome, "waiting");
+    }
+
+    #[test]
+    fn a_confirmed_short_mirrors_the_long() {
+        let mut call = setup("short", 100.0, 110.0, 80.0, None);
+        call.status = Some("WATCH".to_owned());
+        let ranges = [(95.0, 101.0), (92.0, 98.0), (79.0, 96.0)];
+        let graded = grade_confirmed(&call, &bars(&ranges), &[false, true, false]).unwrap();
+        assert_eq!(graded.outcome, "t1");
+        // Entry 95, 15 risked, 15 to T1, 0.095 of costs.
+        assert!((graded.r.unwrap() - 14.905 / 15.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_likely_range_narrows_with_more_setups() {
+        let (low, high) = win_rate_range(24, 40).unwrap();
+        assert!((low - 44.6).abs() < 0.1 && (high - 73.7).abs() < 0.1);
+        let (more_low, more_high) = win_rate_range(240, 400).unwrap();
+        assert!(more_low > low && more_high < high);
+        assert_eq!(win_rate_range(0, 0), None);
     }
 
     #[test]

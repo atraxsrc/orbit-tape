@@ -125,11 +125,7 @@ impl FloatingToolbarState {
 
         let scrollable_controls = iced::widget::scrollable::Scrollable::with_direction(
             controls,
-            iced::widget::scrollable::Direction::Horizontal(
-                iced::widget::scrollable::Scrollbar::new()
-                    .width(6)
-                    .scroller_width(6),
-            ),
+            iced::widget::scrollable::Direction::Horizontal(style::thin_scrollbar()),
         )
         .anchor_left()
         .width(Length::Shrink)

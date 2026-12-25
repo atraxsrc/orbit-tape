@@ -13,6 +13,10 @@ mod alerts;
 pub(crate) mod report;
 mod routine;
 
+#[cfg(test)]
+pub(crate) use routine::GradedCall;
+pub(crate) use routine::{MAX_TRACK_DAYS, TrackRecord, journal};
+
 use crate::headless::{
     self, MAX_BARS, Market, PerpExchange, Series, alert_plots, coin, evaluate_alerts,
     indicator_config, parse_timeframe,
@@ -102,6 +106,14 @@ pub fn run(arguments: &[String]) -> i32 {
             1
         }
     }
+}
+
+/// The recorded calls of the last [`MAX_TRACK_DAYS`] days with their grades,
+/// for the app's track record panel.
+pub(crate) async fn load_track_record() -> Result<TrackRecord, String> {
+    OrbitTapeMcp::new(Paths::installed(), Arc::new(LiveCandles::default()))
+        .graded_calls(MAX_TRACK_DAYS, None)
+        .await
 }
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

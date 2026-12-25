@@ -98,9 +98,7 @@ impl ViewState {
 
         let list = scrollable::Scrollable::with_direction(
             entries,
-            scrollable::Direction::Vertical(
-                scrollable::Scrollbar::new().width(4).scroller_width(4),
-            ),
+            scrollable::Direction::Vertical(crate::style::thin_scrollbar()),
         )
         .height(Length::Fill)
         .style(style::scroll_bar);

@@ -74,4 +74,5 @@ pub enum Menu {
     Network,
     Alerts,
     Reports,
+    TrackRecord,
 }

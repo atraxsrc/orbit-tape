@@ -566,9 +566,7 @@ impl TickersTable {
 
         scrollable::Scrollable::with_direction(
             content,
-            scrollable::Direction::Vertical(
-                scrollable::Scrollbar::new().width(8).scroller_width(6),
-            ),
+            scrollable::Direction::Vertical(style::thin_scrollbar()),
         )
         .on_scroll(Message::Scrolled)
         .style(style::scroll_bar)
@@ -1256,9 +1254,7 @@ impl TickersTable {
 
         scrollable::Scrollable::with_direction(
             content,
-            scrollable::Direction::Vertical(
-                scrollable::Scrollbar::new().width(8).scroller_width(6),
-            ),
+            scrollable::Direction::Vertical(style::thin_scrollbar()),
         )
         .on_scroll(on_scroll)
         .style(style::scroll_bar)

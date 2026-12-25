@@ -41,6 +41,7 @@ pub fn view<'a>(
                 .spacing(20)
                 .padding(iced::padding::right(12)),
         )
+        .direction(scrollable::Direction::Vertical(style::thin_scrollbar()))
         .height(Length::Shrink),
     )
     .width(380)

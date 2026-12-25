@@ -167,6 +167,7 @@ pub fn view<'a>(library: &'a Library, state: &'a ViewState, theme: &Theme) -> El
         container(toolbar).padding([6, 10]),
         rule::horizontal(1),
         scrollable(container(body).padding([10, 16]).width(Length::Fill))
+            .direction(scrollable::Direction::Vertical(style::thin_scrollbar()))
             .width(Length::Fill)
             .height(Length::Fill),
     ]

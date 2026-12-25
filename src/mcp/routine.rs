@@ -29,6 +29,8 @@ const ROMAN_VALUES: [&str; 3] = ["x_bias", "x_bullFlip", "x_bearFlip"];
 /// Coins worked on at once (each fetches several timeframes; the candle
 /// source caps requests per exchange).
 const COINS_PARALLEL: usize = 4;
+/// The longest track record: older calls are not graded.
+pub(crate) const MAX_TRACK_DAYS: u32 = 120;
 const RSI_LENGTH: usize = 14;
 const ATR_LENGTH: usize = 14;
 const SMA_LENGTH: usize = 200;
@@ -153,6 +155,105 @@ pub struct SnapshotParams {
     pub exchange: Option<String>,
 }
 
+/// The recorded calls with their grades.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TrackRecord {
+    /// Newest first.
+    pub calls: Vec<GradedCall>,
+    /// Coins that could not be graded, or not fully: name and reason.
+    pub errors: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct GradedCall {
+    /// Filled as soon as price touches the entry, no costs.
+    pub touch: journal::Graded,
+    /// Entered only with a 1h MSS, costs off (see
+    /// [`journal::grade_confirmed`]). None for reads, and when the
+    /// indicator could not run.
+    pub confirmed: Option<journal::Graded>,
+}
+
+impl TrackRecord {
+    pub fn touch_summary(&self) -> journal::Summary {
+        journal::summary(self.calls.iter().map(|call| &call.touch))
+    }
+
+    /// Setups only: reads are graded one way.
+    pub fn confirmed_summary(&self) -> journal::Summary {
+        journal::summary(self.calls.iter().filter_map(|call| call.confirmed.as_ref()))
+    }
+}
+
+/// The Roman 1h MSS signals of one bar.
+#[derive(Debug, Clone, Copy, Default)]
+struct StructureShift {
+    up: bool,
+    down: bool,
+    counter_up: bool,
+    counter_down: bool,
+}
+
+impl StructureShift {
+    /// Whether this bar's MSS goes the setup's way. Counter-trend signals
+    /// only count for a counter-trend setup.
+    fn confirms(self, call: &journal::Call) -> bool {
+        let counter = call.status.as_deref() == Some("COUNTER-TREND");
+        if call.direction == "long" {
+            self.up || (counter && self.counter_up)
+        } else {
+            self.down || (counter && self.counter_down)
+        }
+    }
+}
+
+/// Every bar's 1h MSS signals, with the plan's inputs for the coin.
+fn structure_shifts(
+    roman: &CompiledIndicator,
+    coin: &str,
+    plan: Option<&Plan>,
+    series: &Series,
+) -> Result<Vec<StructureShift>, String> {
+    let inputs: Vec<(String, String)> = plan
+        .map(|plan| plan.roman.inputs_for(coin).into_iter().collect())
+        .unwrap_or_default();
+    let config = indicator_config(roman, &inputs)?;
+    let mut shifts = Vec::with_capacity(series.klines.len());
+    headless::run_closed(
+        roman,
+        &config,
+        series.ticker_info,
+        &series.klines,
+        |_, output| {
+            let fired = |id: &str| {
+                output.plots.iter().any(|plot| {
+                    plot.id == id && matches!(plot.value, indicator_engine::Value::Bool(true))
+                })
+            };
+            shifts.push(StructureShift {
+                up: fired("ltf_mss_up"),
+                down: fired("ltf_mss_down"),
+                counter_up: fired("ltf_ct_mss_up"),
+                counter_down: fired("ltf_ct_mss_down"),
+            });
+        },
+    )?;
+    Ok(shifts)
+}
+
+fn journal_bars(series: &Series) -> Vec<journal::Bar> {
+    series
+        .klines
+        .iter()
+        .map(|kline| journal::Bar {
+            time: kline.time.as_u64() as i64,
+            high: kline.high.to_f64(),
+            low: kline.low.to_f64(),
+            close: kline.close.to_f64(),
+        })
+        .collect()
+}
+
 impl OrbitTapeMcp {
     pub(crate) fn plan(&self) -> Result<Plan, String> {
         Plan::load_from(&self.paths.plan)
@@ -188,38 +289,139 @@ impl OrbitTapeMcp {
         Ok((exchange, unique))
     }
 
-    /// The installed Roman Setup, refused when it predates the x_* setup
-    /// values the routine reads (an old copy in the user's folder would
-    /// otherwise give every coin a zero bias).
-    /// The last `bars` closed 1h bars of a coin, as the journal grades them.
+    /// The last `bars` closed 1h candles of a coin.
     async fn hourly(
         &self,
         coin: &str,
         spot: bool,
         exchange: PerpExchange,
         bars: usize,
-    ) -> Result<Vec<journal::Bar>, String> {
-        let series = if spot {
+    ) -> Result<Series, String> {
+        if spot {
             self.candles
                 .spot_candles(format!("{coin}-USDT"), Timeframe::H1, bars)
-                .await?
+                .await
         } else {
             self.candles
                 .closed_candles(exchange, coin.to_owned(), Timeframe::H1, bars)
-                .await?
-        };
-        Ok(series
-            .klines
-            .iter()
-            .map(|kline| journal::Bar {
-                time: kline.time.as_u64() as i64,
-                high: kline.high.to_f64(),
-                low: kline.low.to_f64(),
-                close: kline.close.to_f64(),
-            })
-            .collect())
+                .await
+        }
     }
 
+    /// The recorded calls of the last `days` days (one coin's, or all),
+    /// graded against the 1h candles since, newest first.
+    pub(crate) async fn graded_calls(
+        &self,
+        days: u32,
+        coin: Option<&str>,
+    ) -> Result<TrackRecord, String> {
+        use iced::futures::StreamExt;
+        let now = chrono::Utc::now().timestamp_millis();
+        let since = now - i64::from(days) * 24 * HOUR_MS;
+        let mut groups: BTreeMap<(String, String, String), Vec<journal::Call>> = BTreeMap::new();
+        for call in journal::read(&self.paths.journal)? {
+            if call.recorded_ms >= since && coin.is_none_or(|coin| call.coin == coin) {
+                groups
+                    .entry((
+                        call.market.clone(),
+                        call.exchange.clone(),
+                        call.coin.clone(),
+                    ))
+                    .or_default()
+                    .push(call);
+            }
+        }
+        let mut record = TrackRecord::default();
+        if groups.is_empty() {
+            return Ok(record);
+        }
+        // Without the indicator the touch grade still works.
+        let (roman, plan) = (self.roman(), self.plan().ok());
+        let (roman, plan) = (&roman, plan.as_ref());
+        let graded: Vec<_> = iced::futures::stream::iter(groups)
+            .map(|((market, exchange, coin), calls)| async move {
+                let result = self
+                    .grade_coin(&market, &exchange, &coin, &calls, roman, plan, now)
+                    .await;
+                (coin, result)
+            })
+            .buffered(COINS_PARALLEL)
+            .collect()
+            .await;
+        for (coin, result) in graded {
+            match result {
+                Ok((calls, error)) => {
+                    record.calls.extend(calls);
+                    record.errors.extend(error.map(|error| (coin, error)));
+                }
+                Err(error) => record.errors.push((coin, error)),
+            }
+        }
+        record
+            .calls
+            .sort_by_key(|call| std::cmp::Reverse(call.touch.recorded_ms));
+        Ok(record)
+    }
+
+    /// Grades one coin's calls both ways. The second value says why the
+    /// confirmed grade is missing, if it is.
+    #[allow(clippy::too_many_arguments)]
+    async fn grade_coin(
+        &self,
+        market: &str,
+        exchange: &str,
+        coin: &str,
+        calls: &[journal::Call],
+        roman: &Result<(String, CompiledIndicator), String>,
+        plan: Option<&Plan>,
+        now: i64,
+    ) -> Result<(Vec<GradedCall>, Option<String>), String> {
+        let oldest = calls.iter().map(|call| call.recorded_ms).min();
+        let hours = ((now - oldest.unwrap_or(now)) / HOUR_MS).max(0) as usize + 2;
+        let setups = calls.iter().any(|call| call.kind == journal::Kind::Setup);
+        // The indicator needs history before the first call.
+        let warm_up = if setups { DEFAULT_RUN_BARS } else { 0 };
+        let series = self
+            .hourly(
+                coin,
+                market == "spot",
+                perp_exchange(exchange)?,
+                hours + warm_up,
+            )
+            .await?;
+        let (breaks, error) = match (setups, roman) {
+            (false, _) => (None, None),
+            (true, Ok((_, roman))) => match structure_shifts(roman, coin, plan, &series) {
+                Ok(breaks) => (Some(breaks), None),
+                Err(error) => (None, Some(error)),
+            },
+            (true, Err(error)) => (None, Some(error.clone())),
+        };
+        let bars = journal_bars(&series);
+        let graded = calls
+            .iter()
+            .map(|call| {
+                let first = bars.partition_point(|bar| bar.time < call.recorded_ms);
+                let after = &bars[first..];
+                let confirmed = breaks.as_ref().and_then(|breaks| {
+                    let confirms: Vec<bool> = breaks[first..]
+                        .iter()
+                        .map(|shift| shift.confirms(call))
+                        .collect();
+                    journal::grade_confirmed(call, after, &confirms)
+                });
+                GradedCall {
+                    touch: journal::grade(call, after),
+                    confirmed,
+                }
+            })
+            .collect();
+        Ok((graded, error))
+    }
+
+    /// The installed Roman Setup, refused when it predates the x_* setup
+    /// values the routine reads (an old copy in the user's folder would
+    /// otherwise give every coin a zero bias).
     pub(crate) fn roman(&self) -> Result<(String, CompiledIndicator), String> {
         let (path, roman) = self.indicator(Some(ROMAN))?;
         let missing: Vec<&str> = ROMAN_VALUES
@@ -1158,8 +1360,9 @@ impl OrbitTapeMcp {
                 None => self
                     .hourly(&coin, spot, exchange, 2)
                     .await?
+                    .klines
                     .last()
-                    .map(|bar| bar.close)
+                    .map(|kline| kline.close.to_f64())
                     .ok_or_else(|| format!("{coin}: no candles"))?,
             };
             calls.push(journal::Call {
@@ -1193,66 +1396,49 @@ impl OrbitTapeMcp {
     }
 
     #[tool(
-        description = "The track record: the calls record_calls saved in the last 60 days (or the days given), graded against the 1h candles since. Setups: filled when price traded through the entry; then the stop or a target, whichever came first (a bar that reaches both counts as the stop): outcome not filled, open, stopped, t1 or t2, with the R result (-1 when stopped; an open trade's R at the last close), the best and worst excursion in R, and hours. Reads: which confirm level traded first (bull or bear) and whether the bias was right so far. The summary has wins, losses, win rate, total and average R, by direction, by status and by tag, so you can see what worked for this user. Past results, not a promise."
+        description = "The track record: the calls record_calls saved in the last 60 days (or the days given), graded against the 1h candles since. Setups: filled when price traded through the entry; then the stop or a target, whichever came first (a bar that reaches both counts as the stop): outcome not filled, open, stopped, t1 or t2, with the R result (-1 when stopped; an open trade's R at the last close), the best and worst excursion in R, and hours. Reads: which confirm level traded first (bull or bear) and whether the bias was right so far. The summary has wins, losses, win rate, total and average R, by direction, by status and by tag, so you can see what worked for this user. confirmed_summary and each setup's confirmed grade apply the rules as they are meant to be traded, and are the ones to quote: a WATCH setup is entered only at the close of a bias-aligned 1h MSS within 24 bars of the touch (a LIVE one already had its MSS and fills on a touch within 24 bars), never after the stop or target came first (no entry), the whole position closes at T1 or the stop, and 0.1% of the size is taken off for fees and slippage; waiting means no entry yet. win_rate_range_pct is the 95% range of the true rate, and enough_setups_to_judge is false below 100 decided setups. Past results, not a promise."
     )]
     pub async fn track_record(
         &self,
         Parameters(params): Parameters<TrackParams>,
     ) -> Result<String, String> {
-        let days = i64::from(params.days.unwrap_or(60).clamp(1, 120));
-        let now = chrono::Utc::now().timestamp_millis();
-        let since = now - days * 24 * 3_600_000;
+        let days = params.days.unwrap_or(60).clamp(1, MAX_TRACK_DAYS);
         let coin = params.coin.as_deref().map(super::symbol_coin).transpose()?;
-        let calls: Vec<journal::Call> = journal::read(&self.paths.journal)?
-            .into_iter()
-            .filter(|call| call.recorded_ms >= since)
-            .filter(|call| coin.as_ref().is_none_or(|coin| &call.coin == coin))
-            .collect();
-        let mut groups: BTreeMap<(String, String, String), Vec<&journal::Call>> = BTreeMap::new();
-        for call in &calls {
-            groups
-                .entry((
-                    call.market.clone(),
-                    call.exchange.clone(),
-                    call.coin.clone(),
-                ))
-                .or_default()
-                .push(call);
-        }
-        let mut graded = Vec::new();
-        let mut errors = Vec::new();
-        for ((market, exchange, coin), group) in groups {
-            let oldest = group
-                .iter()
-                .map(|call| call.recorded_ms)
-                .min()
-                .unwrap_or(now);
-            let hours = ((now - oldest) / 3_600_000).max(0) as usize + 2;
-            let spot = market == "spot";
-            let bars = match perp_exchange(&exchange) {
-                Ok(exchange) => self.hourly(&coin, spot, exchange, hours).await,
-                Err(error) => Err(error),
-            };
-            match bars {
-                Ok(bars) => {
-                    for call in group {
-                        let after: Vec<journal::Bar> = bars
-                            .iter()
-                            .filter(|bar| bar.time >= call.recorded_ms)
-                            .copied()
-                            .collect();
-                        graded.push(journal::grade(call, &after));
-                    }
+        let record = self.graded_calls(days, coin.as_deref()).await?;
+        let calls: Vec<Json> = record
+            .calls
+            .iter()
+            .map(|call| {
+                let mut value = json!(call.touch);
+                if let Some(confirmed) = &call.confirmed {
+                    value["confirmed"] = json!({
+                        "outcome": confirmed.outcome,
+                        "r": confirmed.r,
+                        "filled_ms": confirmed.filled_ms,
+                        "closed_ms": confirmed.closed_ms,
+                    });
                 }
-                Err(error) => errors.push(json!({ "coin": coin, "error": error })),
-            }
-        }
-        graded.sort_by_key(|call| std::cmp::Reverse(call.recorded_ms));
-        let summary = journal::summary(&graded);
+                value
+            })
+            .collect();
+        let errors: Vec<Json> = record
+            .errors
+            .iter()
+            .map(|(coin, error)| json!({ "coin": coin, "error": error }))
+            .collect();
+        let confirmed = record.confirmed_summary();
         let mut out = json!({
             "days": days,
-            "summary": summary,
-            "calls": graded,
+            "summary": record.touch_summary(),
+            "confirmed_summary": {
+                "setups": confirmed.setups,
+                "by_direction": confirmed.by_direction,
+                "by_status": confirmed.by_status,
+                "by_tag": confirmed.by_tag,
+                "by_coin": confirmed.by_coin,
+                "enough_setups_to_judge": confirmed.setups.decided() >= journal::ENOUGH_SETUPS,
+            },
+            "calls": calls,
             "errors": errors,
         });
         journal_rounded(&mut out);

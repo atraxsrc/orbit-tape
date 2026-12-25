@@ -150,7 +150,7 @@ pub fn scrollable_content<'a, Message: 'a>(
 ) -> Element<'a, Message> {
     scrollable::Scrollable::with_direction(
         content,
-        scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(4).scroller_width(4)),
+        scrollable::Direction::Vertical(style::thin_scrollbar()),
     )
     .into()
 }
