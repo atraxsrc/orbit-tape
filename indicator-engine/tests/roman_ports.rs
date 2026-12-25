@@ -7,8 +7,12 @@
 //! TRXUSDT export covers HTF pivots with equal highs or lows, which pins down
 //! the pivot tie rule. Two 4H counter-trend exports (3000 bars each) cover
 //! what the 1H windows never hit: counter-trend shorts (ETHUSDT) and HTF
-//! pivots tied with a newer bar (ADAUSDT). Enhanced OB is checked against an independent
-//! re-implementation of its Pine logic.
+//! pivots tied with a newer bar (ADAUSDT). Rev 8 changed only which bars count
+//! as taps; the rev 7 comparisons apply that rule to TradingView's own zones
+//! and levels. Two rev 8 exports (OKX 1H, every default on) are compared as
+//! they are: BTCUSDT covers the broken-level rule, ENAUSDT the breaker rule.
+//! Enhanced OB is checked against an independent re-implementation
+//! of its Pine logic.
 
 use orbit_tape_indicator_engine::{
     ChartFrame, FrameOutput, IndicatorConfig, IndicatorFrame, InputValue, InstrumentContext,
@@ -40,6 +44,17 @@ fn read_csv(name: &str) -> Vec<BTreeMap<String, String>> {
                 .cloned()
                 .zip(line.split(',').map(str::to_owned))
                 .collect()
+        })
+        .collect()
+}
+
+/// Each candle's low and high by time.
+fn lows_and_highs(candles: &str) -> BTreeMap<i64, (f64, f64)> {
+    read_csv(candles)
+        .iter()
+        .map(|bar| {
+            let field = |name: &str| bar[name].parse::<f64>().unwrap();
+            (field("time") as i64, (field("low"), field("high")))
         })
         .collect()
 }
@@ -180,16 +195,105 @@ fn roman_setup_matches_tradingview() {
     );
 }
 
-/// Compares the port with a rev 7 TradingView export (closed bars only) and
-/// returns how often each event fired, so callers can check coverage.
+/// The rev 8 tap rules, worked out from a rev 7 TradingView export's own zones,
+/// levels and SFPs plus the candles (not from the port's values).
+#[derive(Default)]
+struct Rev8Gate {
+    /// Each side's zones on the previous bar: top, bottom, breaker.
+    zones: [Vec<(f64, f64, bool)>; 2],
+    tap: [Option<usize>; 2],
+    sfp: Option<(usize, usize)>,
+}
+
+impl Rev8Gate {
+    const WINDOW: usize = 24;
+
+    /// Reads one bar; returns whether the filter lets an MSS [up, down] pass.
+    fn update(
+        &mut self,
+        row: usize,
+        value: impl Fn(&str) -> Option<f64>,
+        bar: (f64, f64),
+    ) -> [bool; 2] {
+        const UP: usize = 0;
+        const DOWN: usize = 1;
+        let (low, high) = bar;
+        let on = |name: &str| value(name) == Some(1.0);
+        for (side, slots) in [["b1", "b2"], ["s1", "s2"]].into_iter().enumerate() {
+            let zones: Vec<_> = slots
+                .iter()
+                .filter_map(|slot| {
+                    let top = value(&format!("x_{slot}Top"))?;
+                    let bottom = value(&format!("x_{slot}Bot"))?;
+                    // Rev 7 exports a breaker flag, rev 5 a state (+2 = hidden).
+                    let breaker = value(&format!("x_{slot}Brk"))
+                        .or_else(|| value(&format!("x_{slot}St")).map(|state| state % 2.0));
+                    Some((top, bottom, breaker == Some(1.0)))
+                })
+                .collect();
+            for &(top, bottom, breaker) in &zones {
+                let broke_now = breaker && self.zones[side].contains(&(top, bottom, false));
+                if low <= top && high >= bottom && !broke_now {
+                    let acts = if breaker { 1 - side } else { side };
+                    self.tap[acts] = Some(row);
+                }
+            }
+            self.zones[side] = zones;
+        }
+        if on("x_brkAway") && value("x_brkLvl").is_some_and(|level| low <= level && high >= level) {
+            let side = if value("x_bias") == Some(1.0) {
+                UP
+            } else {
+                DOWN
+            };
+            self.tap[side] = Some(row);
+        }
+        // A bias flip drops the other side's SFP.
+        for (event, stale) in [("x_evBull", DOWN), ("x_evBear", UP)] {
+            if on(event) && self.sfp.is_some_and(|(side, _)| side == stale) {
+                self.sfp = None;
+            }
+        }
+        for (event, side) in [("x_sfpBull", UP), ("x_sfpBear", DOWN)] {
+            if on(event) {
+                self.sfp = Some((side, row));
+            }
+        }
+        [UP, DOWN].map(|side| {
+            self.tap[side].is_some_and(|tap| row - tap <= Self::WINDOW)
+                || self
+                    .sfp
+                    .is_some_and(|(of, at)| of == side && row - at <= Self::WINDOW)
+        })
+    }
+}
+
+/// Compares the port with a rev 7 TradingView export. Rev 8 only tightened
+/// the taps, so an aligned MSS is expected where TradingView has one and the
+/// rev 8 filter passes; "dropped MSS" counts the others.
 fn check_rev7(
     candles: &str,
     export: &str,
     config: IndicatorConfig,
 ) -> BTreeMap<&'static str, usize> {
+    check_export(candles, export, config, false)
+}
+
+/// Compares the port with a rev 7 or rev 8 TradingView export (closed bars
+/// only) and returns how often each event fired, so callers can check
+/// coverage. A rev 8 export is compared as it is, tap ages and armed flags
+/// included.
+fn check_export(
+    candles: &str,
+    export: &str,
+    config: IndicatorConfig,
+    rev8: bool,
+) -> BTreeMap<&'static str, usize> {
     let outputs = run("roman-setup.ind", candles, config);
     let expected = read_csv(export);
     assert!(expected.len() > 900);
+    let bars = lows_and_highs(candles);
+    let mut gate = Rev8Gate::default();
 
     let mut series = [
         ("x_bias", "x_bias"),
@@ -206,6 +310,11 @@ fn check_rev7(
             series.push((format!("x_{slot}{field}"), format!("x_{slot}{field}")));
         }
     }
+    if rev8 {
+        for name in ["x_tapUpAgo", "x_tapDnAgo", "x_armUp", "x_armDn"] {
+            series.push((name.to_owned(), name.to_owned()));
+        }
+    }
     let events = [
         ("HTF MSS up", "htf_bias_bullish", "x_evBull"),
         ("HTF MSS down", "htf_bias_bearish", "x_evBear"),
@@ -217,14 +326,15 @@ fn check_rev7(
         ("CT MSS down", "ltf_ct_mss_down", "x_mssCtDn"),
     ];
 
-    let mut counts = BTreeMap::new();
+    let mut counts = BTreeMap::from([("dropped MSS", 0)]);
     let mut mismatches = Vec::new();
-    for row in &expected {
+    for (index, row) in expected.iter().enumerate() {
         let time: i64 = row["time"].parse().unwrap();
         let output = outputs
             .get(&time)
             .expect("TradingView bar is in the candles");
-        let value = |name: &str| row[name].parse::<f64>().ok();
+        let value = |name: &str| row.get(name)?.parse::<f64>().ok();
+        let passes = gate.update(index, value, bars[&time]);
         for (ours, theirs) in &series {
             let (ours_value, theirs_value) = (plot(output, ours), value(theirs));
             if !same(ours_value, theirs_value) {
@@ -262,7 +372,20 @@ fn check_rev7(
             }
         }
         for (what, ours, theirs) in events {
-            let (ours, theirs) = (flag(output, ours), value(theirs) == Some(1.0));
+            let (ours, mut theirs) = (flag(output, ours), value(theirs) == Some(1.0));
+            let passes = match what {
+                "MSS up" => passes[0],
+                "MSS down" => passes[1],
+                _ => true,
+            };
+            if theirs && !passes && !rev8 {
+                // Taps from before the export starts are unknown.
+                if index <= Rev8Gate::WINDOW {
+                    continue;
+                }
+                theirs = false;
+                *counts.entry("dropped MSS").or_default() += 1;
+            }
             if ours != theirs {
                 mismatches.push(format!("{time} {what}: ours {ours}, TradingView {theirs}"));
             }
@@ -288,8 +411,9 @@ fn roman_setup_rev7_matches_tradingview() {
         "tests/tradingview-roman-setup-rev7-btc.csv",
         IndicatorConfig::default(),
     );
-    // Most of these MSS signals only pass the filter through a broken-level retest.
     assert!(counts["MSS down"] > 10, "{counts:?}");
+    // MSS signals that only passed because price was beyond a lost level.
+    assert!(counts["dropped MSS"] > 0, "{counts:?}");
     assert!(counts["broken away"] > 0, "{counts:?}");
     assert_eq!(counts["CT MSS up"] + counts["CT MSS down"], 0);
 }
@@ -333,6 +457,27 @@ fn roman_setup_rev7_4h_matches_tradingview() {
     assert!(ada["HTF MSS down"] > 0, "{ada:?}");
 }
 
+/// Rev 8 itself, every default on. Rev 7 fired five more MSS on BTC (price
+/// beyond a lost level) and one more on ENA (the bar that broke a zone).
+#[test]
+fn roman_setup_rev8_matches_tradingview_on_okx() {
+    let btc = check_export(
+        "tests/okx-btcusdt-perp-1h-20261225.csv",
+        "tests/tradingview-roman-setup-rev8-okx-btc.csv",
+        IndicatorConfig::default(),
+        true,
+    );
+    assert_eq!((btc["MSS up"], btc["MSS down"]), (0, 10), "{btc:?}");
+    assert!(btc["broken away"] > 0, "{btc:?}");
+    let ena = check_export(
+        "tests/okx-enausdt-perp-1h-20261225.csv",
+        "tests/tradingview-roman-setup-rev8-okx-ena.csv",
+        IndicatorConfig::default(),
+        true,
+    );
+    assert_eq!((ena["MSS up"], ena["MSS down"]), (3, 2), "{ena:?}");
+}
+
 #[test]
 fn enhanced_ob_matches_the_reference() {
     let outputs = run("enhanced-ob.ind", BTC_CANDLES, IndicatorConfig::default());
@@ -352,7 +497,9 @@ fn enhanced_ob_matches_the_reference() {
 
 /// Every x_* setup value of the TradingView script (rev 5) on OKX 1h with the
 /// daily profile (Zone tap or SFP; major-coin max distance 5 and zone height
-/// 2), against the port on the same OKX candles, bar for bar.
+/// 2), against the port on the same OKX candles, bar for bar. The tap ages
+/// and the armed flags are the export's own with the rev 8 rule applied: the
+/// bar that breaks a zone is not a tap of the new breaker.
 fn check_setup_values(candles: &str, export: &str) {
     let config = IndicatorConfig::default()
         .with("mssGate", InputValue::String("Zone tap or SFP".to_owned()))
@@ -371,14 +518,45 @@ fn check_setup_values(candles: &str, export: &str) {
         .collect();
     assert!(columns.len() >= 23, "{columns:?}");
 
+    let bars = lows_and_highs(candles);
+    let mut gate = Rev8Gate::default();
+    let mut dropped_taps = 0;
     let mut mismatches = Vec::new();
-    for row in &expected {
+    for (index, row) in expected.iter().enumerate() {
         let time: i64 = row["time"].parse().unwrap();
+        let value = |name: &str| row.get(name)?.parse::<f64>().ok();
         let output = outputs
             .get(&time)
             .expect("TradingView bar is in the candles");
+        gate.update(index, value, bars[&time]);
+        let tap_ages = ["x_tapUpAgo", "x_tapDnAgo"].map(value);
+        let ages = [0, 1].map(|side| match gate.tap[side] {
+            Some(tap) => Some((index - tap) as f64),
+            // No tap in the export yet: the last one is older than its first
+            // bar, so TradingView's first age still counts on.
+            None => expected[0][["x_tapUpAgo", "x_tapDnAgo"][side]]
+                .parse::<f64>()
+                .ok()
+                .map(|age| age + index as f64),
+        });
+        dropped_taps += (0..2)
+            .filter(|&side| tap_ages[side] == Some(0.0) && ages[side] != Some(0.0))
+            .count();
+        let armed = |side: usize, direction: f64| {
+            let recent = |age: Option<f64>| age.is_some_and(|age| age <= Rev8Gate::WINDOW as f64);
+            let sfp = value("x_sfpDir") == Some(direction) && recent(value("x_sfpAgo"));
+            let on = value("x_bias") == Some(direction) && (recent(ages[side]) || sfp);
+            Some(f64::from(u8::from(on)))
+        };
         for column in &columns {
-            let (ours, theirs) = (plot(output, column), row[column].parse::<f64>().ok());
+            let theirs = match column.as_str() {
+                "x_tapUpAgo" => ages[0],
+                "x_tapDnAgo" => ages[1],
+                "x_armUp" => armed(0, 1.0),
+                "x_armDn" => armed(1, -1.0),
+                _ => value(column),
+            };
+            let ours = plot(output, column);
             if !same(ours, theirs) {
                 mismatches.push(format!(
                     "{time} {column}: ours {ours:?}, TradingView {theirs:?}"
@@ -392,6 +570,7 @@ fn check_setup_values(candles: &str, export: &str) {
         mismatches.len(),
         &mismatches[..mismatches.len().min(12)]
     );
+    assert!(dropped_taps > 0, "the export should cover a breaking bar");
 }
 
 #[test]
