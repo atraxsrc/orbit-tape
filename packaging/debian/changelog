@@ -1,4 +1,4 @@
-orbit-tape (0.13.20-1) unstable; urgency=medium
+orbit-tape (0.13.21-1) unstable; urgency=medium
 
   * Track record: the sidebar's chart icon shows how the daily report's calls
     turned out: right and wrong share, running total in R, splits by
@@ -6,10 +6,13 @@ orbit-tape (0.13.20-1) unstable; urgency=medium
     apart from the setups.
   * Track record: a stricter grade that enters only after a 1h MSS, closes at
     T1 or the stop and takes 0.1% off for costs. The daily report quotes it.
+  * New command orbit-tape replay: runs the plan's Roman Setup rules over a
+    year of past candles, next to entries at random hours. Places nothing and
+    changes no settings.
   * Thin scrollbars everywhere, like the watchlist's.
   * Daily reports: one more note about the run no longer ends up as a title.
 
- -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Fri, 25 Dec 2026 07:00:00 +0100
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Fri, 25 Dec 2026 07:19:09 +0100
 
 orbit-tape (0.13.19-1) unstable; urgency=medium
 

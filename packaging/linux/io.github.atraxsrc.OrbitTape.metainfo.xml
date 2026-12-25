@@ -57,10 +57,11 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.13.20" date="2026-12-25">
+    <release version="0.13.21" date="2026-12-25">
       <description>
         <p>A track record panel shows how the daily report's calls turned
-        out, with a stricter grade. Thin scrollbars everywhere.</p>
+        out, with a stricter grade. The new replay command tests the Roman
+        Setup rules on a year of past candles. Thin scrollbars everywhere.</p>
       </description>
     </release>
     <release version="0.13.19" date="2026-12-25">
