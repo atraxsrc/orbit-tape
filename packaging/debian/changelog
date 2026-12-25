@@ -1,3 +1,12 @@
+orbit-tape (0.13.19-1) unstable; urgency=medium
+
+  * Saved alerts: Roman Setup 12H bias flips and 12H SFPs are reported right
+    after the 12H close (00:00 and 12:00 UTC) instead of when the next 1h
+    bar closes an hour later, and only once. 1h MSS alerts still wait for
+    their bar to close.
+
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Fri, 25 Dec 2026 06:00:00 +0100
+
 orbit-tape (0.13.18-1) unstable; urgency=medium
 
   * Roman Setup 8.0: a retest of the broken 12H level only counts when a bar
