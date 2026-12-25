@@ -4,6 +4,7 @@
 pub(crate) mod cycle;
 pub(crate) mod journal;
 mod math;
+pub(crate) mod replay;
 pub(crate) mod setups;
 pub(crate) mod spot;
 pub(crate) mod structure;
@@ -239,6 +240,21 @@ fn structure_shifts(
         },
     )?;
     Ok(shifts)
+}
+
+fn structure_bars(series: &Series) -> Vec<structure::Bar> {
+    series
+        .klines
+        .iter()
+        .map(|kline| structure::Bar {
+            time: kline.time.as_u64() as i64,
+            open: kline.open.to_f64(),
+            high: kline.high.to_f64(),
+            low: kline.low.to_f64(),
+            close: kline.close.to_f64(),
+            volume: kline.volume.total().to_f64(),
+        })
+        .collect()
 }
 
 fn journal_bars(series: &Series) -> Vec<journal::Bar> {
@@ -1301,18 +1317,7 @@ impl OrbitTapeMcp {
             };
             let precision = Precision::of(&series.ticker_info);
             instrument.get_or_insert_with(|| series.instrument.clone());
-            let bars: Vec<structure::Bar> = series
-                .klines
-                .iter()
-                .map(|kline| structure::Bar {
-                    time: kline.time.as_u64() as i64,
-                    open: kline.open.to_f64(),
-                    high: kline.high.to_f64(),
-                    low: kline.low.to_f64(),
-                    close: kline.close.to_f64(),
-                    volume: kline.volume.total().to_f64(),
-                })
-                .collect();
+            let bars = structure_bars(&series);
             let Some(frame) = structure::analyze(&bars, width) else {
                 frames.insert(key, json!({ "error": "no candles" }));
                 continue;

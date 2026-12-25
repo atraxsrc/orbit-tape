@@ -45,7 +45,7 @@ impl PerpExchange {
         }
     }
 
-    fn exchange(self) -> Exchange {
+    pub fn exchange(self) -> Exchange {
         match self {
             Self::Binance => Exchange::BinanceLinear,
             Self::Okx => Exchange::OkexLinear,

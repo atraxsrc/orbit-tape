@@ -164,6 +164,17 @@ bear case with their levels, the track record so far) and a Context line
 per setup (with or against the weekly trend, chasing an extended move or
 not). It is analysis, never an order.
 
+**Test the rules on the past.** `orbit-tape replay` runs the plan's Roman Setup
+rules over a year of closed 1h candles for every coin in the universe: the
+daily report's LIVE and WATCH calls, graded like the track record's stricter
+grade, and every 1H MSS on a LIVE setup. It takes costs off, compares a fixed
+list of filters on the older two thirds, checks the best one on the newer third,
+and shows what entries at random hours with the same stop and target distances
+made. A setup only sees candles that had closed by then. Funding and delisted
+coins are not counted. It places nothing and changes no settings; the first run
+downloads the candles, which takes several minutes. `orbit-tape replay --help`
+lists the options.
+
 **Every day, unattended.** `orbit-tape report` runs the prompt once with
 `claude -p`, with only this program's MCP server and only the ten tools the
 routine uses allowed (it can create alerts, not change, pause or delete them),

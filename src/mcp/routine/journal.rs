@@ -326,13 +326,9 @@ fn grade_setup(call: &Call, bars: &[Bar], last: f64, graded: &mut Graded) {
     graded.worst_r = Some(worst);
 }
 
-/// Where the confirmed grade enters: the first bar of the trade, the price,
-/// and whether that bar's own range came partly before the entry.
-struct Entry {
-    bar: usize,
-    price: f64,
-    mid_bar: bool,
-}
+/// The stop or the target came before an entry: there is no trade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoEntry;
 
 /// Grades a setup the way it is meant to be traded. `confirms` says per bar
 /// whether a 1h MSS in the setup's direction closed on it.
@@ -358,84 +354,135 @@ pub fn grade_confirmed(call: &Call, bars: &[Bar], confirms: &[bool]) -> Option<G
     graded.worst_r = None;
     graded.filled_ms = None;
     graded.closed_ms = None;
-    let (Some(_), Some(stop)) = (call.entry, call.stop) else {
-        return Some(graded);
-    };
-    let target = call.t1.or(call.t2);
-    let entry = match confirmed_entry(call, bars, confirms) {
-        Ok(Some(entry)) => entry,
+    let position = match confirmed_position(call, bars, confirms) {
+        Ok(Some(position)) => position,
         Ok(None) => {
             graded.outcome = "waiting".to_owned();
             return Some(graded);
         }
-        Err(()) => return Some(graded),
+        Err(NoEntry) => return Some(graded),
     };
-    let long = call.direction == "long";
-    let gain = |price: f64| {
-        if long {
-            price - entry.price
-        } else {
-            entry.price - price
-        }
-    };
-    let risk = -gain(stop);
-    let cost = entry.price * COST_PCT / 100.0;
-    let r = |price: f64| (gain(price) - cost) / risk;
-    if risk <= 0.0 || target.is_some_and(|target| r(target) <= 0.0) {
+    let Some(run) = position.run(bars) else {
         return Some(graded);
-    }
-
-    // An MSS entry is at its bar's close, so the trade starts on the next.
-    let first = if entry.mid_bar {
-        entry.bar
-    } else {
-        entry.bar + 1
     };
-    graded.filled_ms = Some(bars[entry.bar].time);
-    let (mut best, mut worst) = (r(entry.price), r(entry.price));
-    for (index, bar) in bars.iter().enumerate().skip(first) {
-        let (favourable, adverse) = if long {
-            (bar.high, bar.low)
-        } else {
-            (bar.low, bar.high)
-        };
-        worst = worst.min(r(adverse));
-        if gain(adverse) <= gain(stop) {
-            graded.outcome = "stopped".to_owned();
-            graded.r = Some(r(stop));
-            graded.closed_ms = Some(bar.time);
-            break;
-        }
-        // The fill bar's best price may have come before the fill.
-        if entry.mid_bar && index == entry.bar {
-            continue;
-        }
-        best = best.max(r(favourable));
-        if let Some(target) = target
-            && gain(favourable) >= gain(target)
-        {
-            graded.outcome = if call.t1.is_some() { "t1" } else { "t2" }.to_owned();
-            graded.r = Some(r(target));
-            graded.closed_ms = Some(bar.time);
-            break;
-        }
+    graded.filled_ms = Some(bars[position.bar].time);
+    graded.closed_ms = run.closed.map(|bar| bars[bar].time);
+    graded.outcome = match (run.closed, run.at_target) {
+        (None, _) => "open",
+        (Some(_), false) => "stopped",
+        (Some(_), true) if call.t1.is_some() => "t1",
+        (Some(_), true) => "t2",
     }
-    if graded.closed_ms.is_none() {
-        graded.outcome = "open".to_owned();
-        graded.r = bars.last().map(|bar| r(bar.close));
-    }
-    graded.best_r = Some(best);
-    graded.worst_r = Some(worst);
+    .to_owned();
+    graded.r = Some(run.r);
+    graded.best_r = Some(run.best_r);
+    graded.worst_r = Some(run.worst_r);
     Some(graded)
 }
 
-/// The confirmed entry: none yet (`Ok(None)`), or never (`Err`) because the
-/// stop or the target came first.
-fn confirmed_entry(call: &Call, bars: &[Bar], confirms: &[bool]) -> Result<Option<Entry>, ()> {
+/// A trade with one stop and one target, whole size in and out.
+#[derive(Debug, Clone, Copy)]
+pub struct Position {
+    pub long: bool,
+    pub entry: f64,
+    /// The bar it was entered on.
+    pub bar: usize,
+    /// Entered while that bar was trading, not at its close.
+    pub mid_bar: bool,
+    pub stop: f64,
+    pub target: Option<f64>,
+}
+
+/// How a [`Position`] went. R is after [`COST_PCT`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Run {
+    /// The bar it closed on; none while open.
+    pub closed: Option<usize>,
+    /// Closed at the target, not the stop.
+    pub at_target: bool,
+    /// The result, or an open trade's at the last close.
+    pub r: f64,
+    pub best_r: f64,
+    pub worst_r: f64,
+}
+
+impl Position {
+    /// Follows the trade over `bars`. A bar that reaches both the stop and
+    /// the target counts as the stop. None when the stop is on the wrong
+    /// side or the target leaves nothing after costs.
+    pub fn run(&self, bars: &[Bar]) -> Option<Run> {
+        let gain = |price: f64| {
+            if self.long {
+                price - self.entry
+            } else {
+                self.entry - price
+            }
+        };
+        let risk = -gain(self.stop);
+        let cost = self.entry * COST_PCT / 100.0;
+        let r = |price: f64| (gain(price) - cost) / risk;
+        if risk <= 0.0 || self.target.is_some_and(|target| r(target) <= 0.0) {
+            return None;
+        }
+        let mut run = Run {
+            closed: None,
+            at_target: false,
+            r: r(bars.last()?.close),
+            best_r: r(self.entry),
+            worst_r: r(self.entry),
+        };
+        // An entry at the bar's close starts on the next bar.
+        let first = if self.mid_bar { self.bar } else { self.bar + 1 };
+        for (index, bar) in bars.iter().enumerate().skip(first) {
+            let (favourable, adverse) = if self.long {
+                (bar.high, bar.low)
+            } else {
+                (bar.low, bar.high)
+            };
+            run.worst_r = run.worst_r.min(r(adverse));
+            if gain(adverse) <= gain(self.stop) {
+                run.closed = Some(index);
+                run.r = r(self.stop);
+                break;
+            }
+            // The fill bar's best price may have come before the fill.
+            if self.mid_bar && index == self.bar {
+                continue;
+            }
+            run.best_r = run.best_r.max(r(favourable));
+            if let Some(target) = self.target
+                && gain(favourable) >= gain(target)
+            {
+                run.closed = Some(index);
+                run.at_target = true;
+                run.r = r(target);
+                break;
+            }
+        }
+        Some(run)
+    }
+}
+
+/// The trade of the confirmed grade (see [`grade_confirmed`]), or none yet.
+pub fn confirmed_position(
+    call: &Call,
+    bars: &[Bar],
+    confirms: &[bool],
+) -> Result<Option<Position>, NoEntry> {
     let (Some(level), Some(stop)) = (call.entry, call.stop) else {
-        return Err(());
+        return Err(NoEntry);
     };
     let long = call.direction == "long";
+    let enter = |bar, entry, mid_bar| {
+        Ok(Some(Position {
+            long,
+            entry,
+            bar,
+            mid_bar,
+            stop,
+            target: call.t1.or(call.t2),
+        }))
+    };
     let live = call.status.as_deref() == Some("LIVE");
     let mut touched: Option<usize> = None;
     for (index, bar) in bars.iter().enumerate() {
@@ -448,26 +495,18 @@ fn confirmed_entry(call: &Call, bars: &[Bar], confirms: &[bool]) -> Result<Optio
         };
         if reaches(level) {
             if live && index < CONFIRM_BARS {
-                return Ok(Some(Entry {
-                    bar: index,
-                    price: level,
-                    mid_bar: true,
-                }));
+                return enter(index, level, true);
             }
             touched = Some(index);
         }
         if reaches(stop) {
-            return Err(());
+            return Err(NoEntry);
         }
         let Some(touch) = touched else {
             continue;
         };
         if confirms.get(index).copied().unwrap_or(false) && index - touch < CONFIRM_BARS {
-            return Ok(Some(Entry {
-                bar: index,
-                price: bar.close,
-                mid_bar: false,
-            }));
+            return enter(index, bar.close, false);
         }
         let at_target = call.t1.or(call.t2).is_some_and(|target| {
             if long {
@@ -477,7 +516,7 @@ fn confirmed_entry(call: &Call, bars: &[Bar], confirms: &[bool]) -> Result<Optio
             }
         });
         if at_target && index > touch {
-            return Err(());
+            return Err(NoEntry);
         }
     }
     Ok(None)
