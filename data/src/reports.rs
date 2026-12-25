@@ -155,7 +155,8 @@ pub fn without_preface(markdown: &str) -> &str {
 
 /// Whether a paragraph talks about the run rather than the market.
 fn is_preface(paragraph: &str) -> bool {
-    const NOTES: [&str; 16] = [
+    const NOTES: [&str; 17] = [
+        "pulling the results together",
         "writing up",
         "writing the report",
         "tool calls",
@@ -307,6 +308,8 @@ mod tests {
         let report = "Regime: BTC 12H bias bearish.\n\nANALYST: I have no edge here.";
         assert_eq!(without_preface(report), report);
         // A note alone is all there is, so it stays.
+        let report = "Pulling the results together into the report now.\n\nRegime: BTC";
+        assert_eq!(headline(report, 80), "Regime: BTC");
         let note = "Writing up the report.";
         assert_eq!(without_preface(note), note);
         assert_eq!(
