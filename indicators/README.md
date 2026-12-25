@@ -29,7 +29,8 @@ orbit-tape-indicator-engine --test roman_ports` checks:
   and every setup value against rev 5 exports on OKX BTC and ETH 1H.
 - Rev 8 changed only which bars count as taps (a retest has to touch the broken level, and
   the bar that breaks a zone is not a tap of the new breaker). The comparisons apply that
-  rule to TradingView's own zones and levels; there is no rev 8 export yet.
+  rule to TradingView's own zones and levels; two rev 8 exports (OKX BTC and ENA 1H, every
+  default on) are compared value for value.
 - Enhanced OB against an independent re-implementation of its Pine logic: every
   formation and mitigation event.
 

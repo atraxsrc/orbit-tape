@@ -9,7 +9,9 @@
 //! what the 1H windows never hit: counter-trend shorts (ETHUSDT) and HTF
 //! pivots tied with a newer bar (ADAUSDT). Rev 8 changed only which bars count
 //! as taps; the rev 7 comparisons apply that rule to TradingView's own zones
-//! and levels. Enhanced OB is checked against an independent re-implementation
+//! and levels. Two rev 8 exports (OKX 1H, every default on) are compared as
+//! they are: BTCUSDT covers the broken-level rule, ENAUSDT the breaker rule.
+//! Enhanced OB is checked against an independent re-implementation
 //! of its Pine logic.
 
 use orbit_tape_indicator_engine::{
@@ -266,14 +268,26 @@ impl Rev8Gate {
     }
 }
 
-/// Compares the port with a rev 7 TradingView export (closed bars only) and
-/// returns how often each event fired, so callers can check coverage. Rev 8
-/// only tightened the taps, so an aligned MSS is expected where TradingView
-/// has one and the rev 8 filter passes; "dropped MSS" counts the others.
+/// Compares the port with a rev 7 TradingView export. Rev 8 only tightened
+/// the taps, so an aligned MSS is expected where TradingView has one and the
+/// rev 8 filter passes; "dropped MSS" counts the others.
 fn check_rev7(
     candles: &str,
     export: &str,
     config: IndicatorConfig,
+) -> BTreeMap<&'static str, usize> {
+    check_export(candles, export, config, false)
+}
+
+/// Compares the port with a rev 7 or rev 8 TradingView export (closed bars
+/// only) and returns how often each event fired, so callers can check
+/// coverage. A rev 8 export is compared as it is, tap ages and armed flags
+/// included.
+fn check_export(
+    candles: &str,
+    export: &str,
+    config: IndicatorConfig,
+    rev8: bool,
 ) -> BTreeMap<&'static str, usize> {
     let outputs = run("roman-setup.ind", candles, config);
     let expected = read_csv(export);
@@ -294,6 +308,11 @@ fn check_rev7(
     for slot in ["b1", "b2", "s1", "s2"] {
         for field in ["Top", "Bot"] {
             series.push((format!("x_{slot}{field}"), format!("x_{slot}{field}")));
+        }
+    }
+    if rev8 {
+        for name in ["x_tapUpAgo", "x_tapDnAgo", "x_armUp", "x_armDn"] {
+            series.push((name.to_owned(), name.to_owned()));
         }
     }
     let events = [
@@ -359,7 +378,7 @@ fn check_rev7(
                 "MSS down" => passes[1],
                 _ => true,
             };
-            if theirs && !passes {
+            if theirs && !passes && !rev8 {
                 // Taps from before the export starts are unknown.
                 if index <= Rev8Gate::WINDOW {
                     continue;
@@ -436,6 +455,27 @@ fn roman_setup_rev7_4h_matches_tradingview() {
         config(),
     );
     assert!(ada["HTF MSS down"] > 0, "{ada:?}");
+}
+
+/// Rev 8 itself, every default on. Rev 7 fired five more MSS on BTC (price
+/// beyond a lost level) and one more on ENA (the bar that broke a zone).
+#[test]
+fn roman_setup_rev8_matches_tradingview_on_okx() {
+    let btc = check_export(
+        "tests/okx-btcusdt-perp-1h-20261225.csv",
+        "tests/tradingview-roman-setup-rev8-okx-btc.csv",
+        IndicatorConfig::default(),
+        true,
+    );
+    assert_eq!((btc["MSS up"], btc["MSS down"]), (0, 10), "{btc:?}");
+    assert!(btc["broken away"] > 0, "{btc:?}");
+    let ena = check_export(
+        "tests/okx-enausdt-perp-1h-20261225.csv",
+        "tests/tradingview-roman-setup-rev8-okx-ena.csv",
+        IndicatorConfig::default(),
+        true,
+    );
+    assert_eq!((ena["MSS up"], ena["MSS down"]), (3, 2), "{ena:?}");
 }
 
 #[test]
