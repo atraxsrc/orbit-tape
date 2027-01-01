@@ -547,6 +547,10 @@ impl OrbitTape {
                             )),
                         ));
                     }
+                    Some(dashboard::Event::RetryMetadata(venues)) => self
+                        .sidebar
+                        .retry_metadata_now(venues)
+                        .map_or_else(Task::none, |task| task.map(Message::Sidebar)),
                     Some(dashboard::Event::RequestPalette) => {
                         let theme = self.theme.current().clone();
 

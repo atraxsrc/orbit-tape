@@ -68,6 +68,8 @@ pub enum Effect {
     FocusWidget(iced::widget::Id),
     OpenUrl(String),
     OpenNetworkSettings,
+    /// Fetch these venues' ticker metadata again.
+    RetryMetadata(Vec<exchange::adapter::Venue>),
     SharedChartResources(Box<ChartResourcesMessage>),
     /// A watchlist pane's change to the shared list; clicked tickers go to
     /// this link group.
@@ -118,6 +120,8 @@ pub enum Event {
     MiniTickersListInteraction(modal::pane::mini_tickers_list::Message),
     Watchlist(watchlist::Message),
     Report(super::report::Message),
+    /// Retry now on a pane whose streams couldn't be resolved.
+    RetryStreams,
 }
 
 pub struct State {
@@ -535,6 +539,11 @@ impl State {
                             .size(crate::style::text_size::SECTION),
                             text((if reason.is_empty() { "" } else { reason }).to_string())
                                 .size(crate::style::text_size::BODY),
+                            button(text("Retry now").size(crate::style::text_size::BODY))
+                                .on_press(Message::PaneEvent(id, Event::RetryStreams))
+                                .style(|theme, status| {
+                                    style::button::bordered_toggle(theme, status, false)
+                                }),
                         ]
                         .spacing(8)
                         .align_x(Alignment::Center),
@@ -842,6 +851,10 @@ impl State {
             }
             Event::DeleteNotification(idx) => {
                 self.notifications.remove(idx);
+            }
+            Event::RetryStreams => {
+                let venues = self.streams.unblock();
+                return (!venues.is_empty()).then_some(Effect::RetryMetadata(venues));
             }
             Event::Watchlist(message) => {
                 let Content::Watchlist(view) = &mut self.content else {
