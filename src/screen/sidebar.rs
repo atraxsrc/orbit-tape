@@ -540,6 +540,16 @@ impl Sidebar {
             .map(|task| task.map(Message::TickersTable))
     }
 
+    /// Fetches these venues' metadata now, selected in the ticker list or not.
+    pub fn retry_metadata_now(
+        &mut self,
+        venues: impl IntoIterator<Item = exchange::adapter::Venue>,
+    ) -> Option<Task<Message>> {
+        self.tickers_table
+            .retry_metadata_now(venues)
+            .map(|task| task.map(Message::TickersTable))
+    }
+
     pub fn persist_metadata_cache(&self) {
         if self.tickers_table.metadata.cache_enabled() {
             self.tickers_table.metadata.save_to_file();

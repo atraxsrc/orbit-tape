@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use data::stream::PersistStreamKind;
-use exchange::adapter::StreamKind;
+use exchange::adapter::{StreamKind, Venue};
 
 /// Persisted stream resolution to avoid loop retries
 const RESOLVE_RETRY_INTERVAL: Duration = Duration::from_secs(2);
@@ -59,6 +59,24 @@ impl ResolvedStream {
 
         *last_attempt = Some(now);
         Some(streams.clone())
+    }
+
+    /// Puts blocked streams back to waiting for a new try. Returns the venues
+    /// whose metadata they need, none when nothing was blocked.
+    pub fn unblock(&mut self) -> Vec<Venue> {
+        let ResolvedStream::Blocked { streams, .. } = self else {
+            return Vec::new();
+        };
+        let streams = std::mem::take(streams);
+        let mut venues = Vec::new();
+        for stream in &streams {
+            let venue = stream.exchange().venue();
+            if !venues.contains(&venue) {
+                venues.push(venue);
+            }
+        }
+        *self = ResolvedStream::waiting(streams);
+        venues
     }
 
     pub fn matches_stream(&self, stream: &StreamKind) -> bool {
@@ -120,5 +138,32 @@ impl ResolvedStream {
             }
             ResolvedStream::Blocked { streams, .. } => streams,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exchange::{Ticker, adapter::Exchange};
+
+    #[test]
+    fn unblocking_waits_again_and_names_each_venue_once() {
+        let trades = |symbol, exchange| PersistStreamKind::Trades {
+            ticker: Ticker::new(symbol, exchange),
+        };
+        let streams = vec![
+            trades("BTC-USDT", Exchange::OkexSpot),
+            trades("BTC-USDT-SWAP", Exchange::OkexLinear),
+            trades("BTCUSDT", Exchange::BybitLinear),
+        ];
+        let mut stream = ResolvedStream::Blocked {
+            streams: streams.clone(),
+            reason: "no metadata".into(),
+            last_attempt: Some(Instant::now()),
+        };
+
+        assert_eq!(stream.unblock(), [Venue::Okex, Venue::Bybit]);
+        assert_eq!(stream, ResolvedStream::waiting(streams));
+        assert!(stream.unblock().is_empty());
     }
 }

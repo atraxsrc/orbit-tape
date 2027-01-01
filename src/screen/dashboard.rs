@@ -85,6 +85,8 @@ impl Default for Dashboard {
 pub enum Event {
     OpenUrlRequested(String),
     OpenNetworkSettings,
+    /// A blocked pane asks for these venues' ticker metadata again.
+    RetryMetadata(Vec<exchange::adapter::Venue>),
     Notification(Toast),
     ResolveStreams {
         pane_id: uuid::Uuid,
@@ -1511,6 +1513,9 @@ impl Dashboard {
             }
             Some(pane::Effect::OpenNetworkSettings) => {
                 (Task::none(), Some(Event::OpenNetworkSettings))
+            }
+            Some(pane::Effect::RetryMetadata(venues)) => {
+                (Task::none(), Some(Event::RetryMetadata(venues)))
             }
             Some(pane::Effect::OpenUrl(url)) => (Task::none(), Some(Event::OpenUrlRequested(url))),
             Some(pane::Effect::Report(pane::report::Action::OpenUrl(url))) => {

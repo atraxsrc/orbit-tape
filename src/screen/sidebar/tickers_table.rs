@@ -43,6 +43,10 @@ const EXCHANGE_TOGGLE_DEBOUNCE_MS: u64 = 1_000;
 /// Internal tick for debounce checks and loading-dot animation updates (milliseconds).
 const EXCHANGE_TOGGLE_DEBOUNCE_TICK_MS: u64 = 200;
 
+/// Waits before each new try at a venue's failed metadata fetch (seconds);
+/// the last one repeats until the fetch works.
+const METADATA_RETRY_DELAYS: [u64; 4] = [2, 5, 10, 30];
+
 /// Number of extra cards to render for visibility during scrolling
 const OVERSCAN_BUFFER: isize = 3;
 const TICKER_CARD_HEIGHT: f32 = 64.0;
@@ -118,6 +122,7 @@ pub struct TickersTable {
     show_sort_options: bool,
     row_index: FxHashMap<Ticker, usize>,
     metadata_fetch_state: MetadataFetchState,
+    metadata_retries: MetadataRetries,
     stats_fetch_state: StatsFetchState,
     handles: AdapterHandles,
 }
@@ -160,6 +165,7 @@ impl TickersTable {
                 show_favorites: settings.show_favorites,
                 row_index: FxHashMap::default(),
                 metadata_fetch_state: MetadataFetchState::default(),
+                metadata_retries: MetadataRetries::default(),
                 stats_fetch_state: StatsFetchState::default(),
                 handles,
             },
@@ -214,6 +220,7 @@ impl TickersTable {
                 if was_selected {
                     self.selected_exchanges.remove(&exch);
                     self.stats_fetch_state.on_exchange_disabled(exch);
+                    self.metadata_retries.clear(exch);
                 } else {
                     self.selected_exchanges.insert(exch);
 
@@ -237,6 +244,11 @@ impl TickersTable {
                 self.metadata_fetch_state
                     .tick_loading_phase(self.metadata.any_in_flight());
                 self.stats_fetch_state.tick_loading_phase();
+
+                let due = self.metadata_retries.due(Instant::now());
+                if let Some(task) = self.fetch_metadata_for(due) {
+                    return Some(Action::Fetch(task));
+                }
 
                 if !self.stats_fetch_state.debounce_is_ready(Instant::now()) {
                     return None;
@@ -290,9 +302,11 @@ impl TickersTable {
                 }
             }
             Message::RetryMetadataFetch(venue) => {
-                if self.unavailable_exchanges.contains(&venue) && self.metadata.begin_fetch(venue) {
+                if self.unavailable_exchanges.contains(&venue)
+                    && let Some(task) = self.retry_metadata_now([venue])
+                {
                     self.selected_exchanges.insert(venue);
-                    return Some(Action::Fetch(fetch_metadata_task(&self.handles, venue)));
+                    return Some(Action::Fetch(task));
                 }
             }
             Message::UpdateStats(venue, stats) => {
@@ -334,11 +348,13 @@ impl TickersTable {
             }
             Message::MetadataFetchFailed(venue, err) => {
                 self.metadata.complete_fetch(venue);
+                let first_failure = self.metadata_retries.on_failure(venue, Instant::now());
 
                 if self.metadata.usable_entries_for(venue).is_empty() {
                     self.unavailable_exchanges.insert(venue);
                     self.stats_fetch_state.on_exchange_disabled(venue);
-                    return Some(Action::ErrorOccurred(err));
+                    // The automatic retries that follow only go to the log.
+                    return first_failure.then_some(Action::ErrorOccurred(err));
                 }
 
                 log::warn!(
@@ -379,10 +395,25 @@ impl TickersTable {
     /// Venues already being fetched are skipped; results merge in and stamp
     /// freshness, so the on-disk cache is refreshed on shutdown.
     pub fn force_refresh_metadata(&mut self) -> Option<Task<Message>> {
-        let tasks = self
-            .selected_exchanges
-            .iter()
-            .copied()
+        self.retry_metadata_now(self.selected_exchanges.clone())
+    }
+
+    /// Fetch metadata for these venues now because the user asked, selected
+    /// or not. Restarts their retry waits, so a new failure is reported.
+    pub fn retry_metadata_now(
+        &mut self,
+        venues: impl IntoIterator<Item = Venue>,
+    ) -> Option<Task<Message>> {
+        let venues = venues.into_iter().collect::<Vec<_>>();
+        for venue in &venues {
+            self.metadata_retries.clear(*venue);
+        }
+        self.fetch_metadata_for(venues)
+    }
+
+    fn fetch_metadata_for(&mut self, venues: Vec<Venue>) -> Option<Task<Message>> {
+        let tasks = venues
+            .into_iter()
             .filter(|venue| self.metadata.begin_fetch(*venue))
             .map(|venue| fetch_metadata_task(&self.handles, venue))
             .collect::<Vec<_>>();
@@ -392,6 +423,7 @@ impl TickersTable {
 
     fn complete_metadata_fetch(&mut self, venue: Venue) {
         self.metadata.complete_fetch(venue);
+        self.metadata_retries.clear(venue);
         self.unavailable_exchanges.remove(&venue);
     }
 
@@ -1666,6 +1698,40 @@ impl MetadataFetchState {
     }
 }
 
+/// Failed metadata fetches waiting for their next try, so one failure (the
+/// app starting before the network is up) doesn't leave a venue dead.
+#[derive(Debug, Default)]
+struct MetadataRetries {
+    /// Failures in a row and the time of the next try.
+    failed: FxHashMap<Venue, (usize, Instant)>,
+}
+
+impl MetadataRetries {
+    /// Schedules the next try. Returns whether this is the first failure in
+    /// a row.
+    fn on_failure(&mut self, venue: Venue, now: Instant) -> bool {
+        let (failures, next_try) = self.failed.entry(venue).or_insert((0, now));
+        let wait = METADATA_RETRY_DELAYS[(*failures).min(METADATA_RETRY_DELAYS.len() - 1)];
+        *next_try = now + Duration::from_secs(wait);
+        *failures += 1;
+        *failures == 1
+    }
+
+    fn clear(&mut self, venue: Venue) {
+        self.failed.remove(&venue);
+    }
+
+    /// Venues whose wait is over. They stay due until the fetch ends; the
+    /// in-flight set keeps them from being fetched twice.
+    fn due(&self, now: Instant) -> Vec<Venue> {
+        self.failed
+            .iter()
+            .filter(|(_, (_, next_try))| now >= *next_try)
+            .map(|(venue, _)| *venue)
+            .collect()
+    }
+}
+
 fn fetch_ticker_stats_task(
     handles: &AdapterHandles,
     venue: Venue,
@@ -1736,6 +1802,14 @@ fn fetch_metadata_task(handles: &AdapterHandles, venue: Venue) -> Task<Message> 
     let fetch = async move { handles.fetch_ticker_metadata(venue, markets_to_fetch).await };
 
     Task::perform(fetch, move |result| match result {
+        // An exchange error can come back as an empty list.
+        Ok(ticker_info) if ticker_info.is_empty() => {
+            log::error!("Ticker metadata fetch for {venue:?} returned no tickers");
+            Message::MetadataFetchFailed(
+                venue,
+                InternalError::Fetch(format!("{venue:?}: no tickers returned")),
+            )
+        }
         Ok(ticker_info) => Message::UpdateMetadata(venue, ticker_info, MetadataSource::Fresh),
         Err(err) => {
             log::error!("Ticker metadata fetch failed for {venue:?}: {err}");
@@ -1871,5 +1945,114 @@ impl StatsFetchState {
             1 => "..",
             _ => "...",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exchange::unit::{MinQtySize, MinTicksize};
+
+    fn failed(venue: Venue) -> Message {
+        Message::MetadataFetchFailed(venue, InternalError::Fetch("offline".into()))
+    }
+
+    fn okx_table() -> TickersTable {
+        let settings = Settings {
+            selected_exchanges: vec![Venue::Okex],
+            ..Default::default()
+        };
+        let handles = AdapterHandles::spawn_venues(&reqwest::Client::new(), [], None);
+        TickersTable::new_with_settings(&settings, handles, MarketMetadata::default()).0
+    }
+
+    #[test]
+    fn metadata_retries_wait_longer_each_time_then_every_30_seconds() {
+        let mut retries = MetadataRetries::default();
+        let now = Instant::now();
+
+        for (i, wait) in [2, 5, 10, 30, 30, 30].into_iter().enumerate() {
+            assert_eq!(retries.on_failure(Venue::Okex, now), i == 0);
+            assert!(
+                retries
+                    .due(now + Duration::from_secs(wait) - Duration::from_millis(1))
+                    .is_empty()
+            );
+            assert_eq!(retries.due(now + Duration::from_secs(wait)), [Venue::Okex]);
+        }
+
+        retries.clear(Venue::Okex);
+        assert!(retries.due(now + Duration::from_secs(60)).is_empty());
+        assert!(retries.on_failure(Venue::Okex, now), "starts over");
+    }
+
+    #[test]
+    fn a_failed_startup_fetch_is_retried_until_it_works() {
+        let mut table = okx_table();
+        assert!(table.metadata.is_in_flight(Venue::Okex));
+
+        // Only the first failure is shown to the user.
+        assert!(matches!(
+            table.update(failed(Venue::Okex)),
+            Some(Action::ErrorOccurred(_))
+        ));
+        assert!(table.update(Message::DebounceExchangeFetchTick).is_none());
+
+        let make_due = |table: &mut TickersTable| {
+            table
+                .metadata_retries
+                .failed
+                .get_mut(&Venue::Okex)
+                .unwrap()
+                .1 = Instant::now();
+        };
+        make_due(&mut table);
+        assert!(matches!(
+            table.update(Message::DebounceExchangeFetchTick),
+            Some(Action::Fetch(_))
+        ));
+        assert!(
+            table.update(Message::DebounceExchangeFetchTick).is_none(),
+            "no second fetch while one is running"
+        );
+        assert!(table.update(failed(Venue::Okex)).is_none());
+
+        make_due(&mut table);
+        assert!(table.update(Message::DebounceExchangeFetchTick).is_some());
+        let ticker = Ticker::new("BTC-USDT", Exchange::OkexSpot);
+        let info = TickerInfo {
+            ticker,
+            min_ticksize: MinTicksize::from(0.1),
+            min_qty: MinQtySize::from(0.001),
+            contract_size: None,
+        };
+        let _ = table.update(Message::UpdateMetadata(
+            Venue::Okex,
+            HashMap::from([(ticker, Some(info))]),
+            MetadataSource::Fresh,
+        ));
+        assert!(table.metadata.tickers().contains_key(&ticker));
+        assert!(table.metadata_retries.failed.is_empty());
+        assert!(!table.unavailable_exchanges.contains(&Venue::Okex));
+    }
+
+    #[test]
+    fn retry_now_skips_the_wait_and_reports_a_new_failure() {
+        let mut table = okx_table();
+        assert!(
+            table.retry_metadata_now([Venue::Okex]).is_none(),
+            "already being fetched"
+        );
+        let _ = table.update(failed(Venue::Okex));
+
+        assert!(table.retry_metadata_now([Venue::Okex]).is_some());
+        assert!(matches!(
+            table.update(failed(Venue::Okex)),
+            Some(Action::ErrorOccurred(_))
+        ));
+
+        // A pane can be on an exchange that is off in the ticker list.
+        assert!(table.retry_metadata_now([Venue::Bybit]).is_some());
+        assert!(!table.selected_exchanges.contains(&Venue::Bybit));
     }
 }

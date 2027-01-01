@@ -685,6 +685,15 @@ impl OrbitTapeMcp {
         &self,
         Parameters(params): Parameters<KeyLevelsParams>,
     ) -> Result<String, String> {
+        self.key_levels_at(params, chrono::Utc::now()).await
+    }
+
+    /// `now` decides how much history is asked for.
+    async fn key_levels_at(
+        &self,
+        params: KeyLevelsParams,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<String, String> {
         let (_, indicator) = self.indicator(Some(KEY_LEVELS))?;
         let config = indicator_config(
             &indicator,
@@ -693,7 +702,7 @@ impl OrbitTapeMcp {
         let wanted = key_level_selection(&indicator, params.levels.as_deref())?;
         let exchange = self.exchange(params.exchange.as_deref())?;
         let base = symbol_coin(&params.symbol)?;
-        let requested = key_levels_bars(chrono::Utc::now());
+        let requested = key_levels_bars(now);
         let series = self
             .candles
             .closed_candles(exchange, base.clone(), Timeframe::H1, requested)
@@ -1999,11 +2008,20 @@ mod tests {
 
     #[test]
     fn key_levels_lists_levels_sorted_by_price() {
-        let out = parse(block_on(server().key_levels(Parameters(KeyLevelsParams {
-            symbol: "BTC".into(),
-            exchange: None,
-            levels: None,
-        }))));
+        use chrono::TimeZone;
+        // Late in the year, so more is asked for than the fixture has. In
+        // January it can have enough, and then there is no history note.
+        let now = chrono::Utc
+            .with_ymd_and_hms(2026, 11, 24, 12, 0, 0)
+            .unwrap();
+        let out = parse(block_on(server().key_levels_at(
+            KeyLevelsParams {
+                symbol: "BTC".into(),
+                exchange: None,
+                levels: None,
+            },
+            now,
+        )));
         assert_eq!(out["as_of_bar_utc"], "2026-01-15 23:00");
         assert_eq!(out["base"], "BTC");
         assert_eq!(out["selection"], "indicator defaults");
