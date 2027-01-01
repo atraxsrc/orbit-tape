@@ -1,3 +1,12 @@
+orbit-tape (0.13.23-1) unstable; urgency=medium
+
+  * Starting before the network is up no longer leaves the charts and the
+    watchlist dead: a failed download of an exchange's coin list is tried
+    again after 2, 5 and 10 seconds, then every 30 until it works.
+  * Charts: a Retry now button on the "Couldn't resolve streams" screen.
+
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Sat, 02 Jan 2027 08:55:24 +1100
+
 orbit-tape (0.13.22-1) unstable; urgency=medium
 
   * Watchlist: the X in edit mode now also removes a coin the exchange has
