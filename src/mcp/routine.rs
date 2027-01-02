@@ -14,6 +14,7 @@ use super::{
     perp_exchange, round_decimals, to_text, utc, with_warnings,
 };
 use crate::headless::{self, PerpExchange};
+use data::config::alert_store::REPORT_ALERT_HOURS;
 use data::config::plan::Plan;
 use exchange::Timeframe;
 use indicator_engine::CompiledIndicator;
@@ -661,6 +662,10 @@ fn ready_alerts(coin: &str, setup: &setups::Setup, precision: Precision) -> Vec<
         alerts.push(json!({
             "kind": "watch",
             "symbol": coin,
+            "side": side,
+            "stop": precision.price(trade.stop),
+            "frequency": "once",
+            "expires_hours": REPORT_ALERT_HOURS,
             "condition": condition,
             "price": precision.price(price),
             "message": format!(
@@ -687,6 +692,9 @@ fn ready_alerts(coin: &str, setup: &setups::Setup, precision: Precision) -> Vec<
         alerts.push(json!({
             "kind": "flip",
             "symbol": coin,
+            "side": flip.to,
+            "frequency": "once",
+            "expires_hours": REPORT_ALERT_HOURS,
             "condition": condition,
             "price": precision.price(flip.level),
             "message": format!(

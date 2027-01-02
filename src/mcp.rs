@@ -2424,6 +2424,95 @@ mod tests {
     }
 
     #[test]
+    fn a_trade_alert_has_a_side_a_stop_and_a_time_limit() {
+        use data::config::alert_store::HOUR_MS;
+        let (server, dir) = alert_server("trade");
+        let saved = || -> data::config::alert_store::AlertStore {
+            data::config::shared_file::read(&dir.join("alerts.json")).unwrap()
+        };
+        let hours = |id: &Json| {
+            let store = saved();
+            let alert = store.get(id.as_str().unwrap()).unwrap();
+            alert
+                .expires_at
+                .map(|time| (time - alert.created_at) / HOUR_MS)
+        };
+        let order = |price: f64, more: Json| {
+            let mut params = json!({"symbol": "BTC", "exchange": "okx", "condition": "crosses_below", "price": price});
+            for (key, value) in more.as_object().unwrap() {
+                params[key] = value.clone();
+            }
+            params
+        };
+
+        let out = parse(create(
+            &server,
+            order(
+                60_000.0,
+                json!({"side": "long", "stop": 59_000, "expires_hours": 48}),
+            ),
+        ));
+        assert_eq!(out["alert"]["side"], "long");
+        assert_eq!(out["alert"]["stop"], 59_000.0);
+        assert!(out["alert"]["expires_utc"].is_string());
+        // expires_at is set a moment before created_at.
+        assert!(matches!(hours(&out["id"]), Some(47 | 48)));
+
+        // The report's text alone is enough.
+        let message = "BTC long WATCH at the broken HTF level 50000 (support). Entry 50000, stop 49000. Only enter after a 1H MSS.";
+        let out = parse(create(
+            &server,
+            order(50_000.0, json!({"message": message})),
+        ));
+        assert_eq!(out["alert"]["side"], "long");
+        assert_eq!(out["alert"]["stop"], 49_000.0);
+        assert!(matches!(hours(&out["id"]), Some(47 | 48)));
+
+        // An alert the user asked for stays until it is deleted.
+        let out = parse(create(&server, order(40_000.0, json!({}))));
+        assert_eq!(out["alert"]["side"], Json::Null);
+        assert_eq!(hours(&out["id"]), None);
+        let id = out["id"].clone();
+        let update = |hours: u64| {
+            parse(block_on(server.update_alert(Parameters(
+                serde_json::from_value(json!({"id": id, "expires_hours": hours})).unwrap(),
+            ))))
+        };
+        assert!(update(5)["alert"]["expires_utc"].is_string());
+        assert_eq!(update(0)["alert"]["expires_utc"], Json::Null);
+
+        for (more, wanted) in [
+            (json!({"side": "up"}), "unknown side"),
+            (json!({"stop": 29_000}), "needs side long or short"),
+            (json!({"side": "long", "stop": 31_000}), "must be below"),
+            (json!({"side": "short", "stop": 29_000}), "must be above"),
+            (json!({"expires_hours": 100_000}), "at most"),
+        ] {
+            let error = create(&server, order(30_000.0, more)).unwrap_err();
+            assert!(error.contains(wanted), "{error}");
+        }
+        assert_eq!(saved().alerts.len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_expired_alert_is_no_duplicate() {
+        let (server, dir) = alert_server("expired");
+        let params = json!({"symbol": "BTC", "exchange": "okx", "condition": "crosses_below", "price": 60_000, "expires_hours": 1});
+        let first = parse(create(&server, params.clone()));
+        assert_eq!(parse(create(&server, params.clone()))["duplicate"], true);
+        data::config::alert_store::AlertStore::update_in(&dir.join("alerts.json"), |store| {
+            store.alerts[0].expires_at = Some(1);
+        })
+        .unwrap();
+        let second = parse(create(&server, params));
+        assert_eq!(second["duplicate"], Json::Null);
+        assert_ne!(second["id"], first["id"]);
+        assert_eq!(parse(block_on(server.list_alerts()))["active"], 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn an_indicator_alert_on_any_roman_setup_signal() {
         let (server, dir) = alert_server("indicator");
         let out = parse(create(

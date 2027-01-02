@@ -29,7 +29,7 @@ use std::collections::{HashMap, HashSet};
 /// A change to the saved alerts that a chart asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StoreEdit {
-    Add(StoredAlert),
+    Add(Box<StoredAlert>),
     Update {
         id: String,
         level: Option<f64>,
@@ -108,6 +108,9 @@ impl AlertSync {
             channel: store.channels.new_alert_default(),
             enabled: armed,
             created_by: Creator::App,
+            side: None,
+            stop: None,
+            expires_at: None,
             created_at: now.as_u64(),
             fired_at: None,
             error: None,
@@ -123,11 +126,11 @@ impl AlertSync {
                 _ => {
                     let id = self.new_id(store, &seen);
                     tools.set_alert_id(line.drawing, id.clone());
-                    edits.push(StoreEdit::Add(new_alert(
+                    edits.push(StoreEdit::Add(Box::new(new_alert(
                         id.clone(),
                         line.y_unit,
                         line.armed,
-                    )));
+                    ))));
                     self.synced.insert(id.clone(), (line.y_unit, line.armed));
                     seen.insert(id);
                     continue;
@@ -170,11 +173,11 @@ impl AlertSync {
                 }
                 // Undo brought back a line deleted here: save it again.
                 None if self.deleted.remove(&id) => {
-                    edits.push(StoreEdit::Add(new_alert(
+                    edits.push(StoreEdit::Add(Box::new(new_alert(
                         id.clone(),
                         line.y_unit,
                         line.armed,
-                    )));
+                    ))));
                     self.synced.insert(id.clone(), (line.y_unit, line.armed));
                     seen.insert(id);
                 }
@@ -269,7 +272,7 @@ mod tests {
         // Apply like the app does.
         for edit in &edits {
             match edit {
-                StoreEdit::Add(alert) => store.add(alert.clone()).unwrap(),
+                StoreEdit::Add(alert) => store.add((**alert).clone()).unwrap(),
                 StoreEdit::Update { id, level, enabled } => {
                     let alert = store.get_mut(id).unwrap();
                     if let (Some(new), AlertKind::Price { level, .. }) = (level, &mut alert.kind) {
@@ -321,6 +324,9 @@ mod tests {
                 channel: Channel::Both,
                 enabled: true,
                 created_by: Creator::Claude,
+                side: None,
+                stop: None,
+                expires_at: None,
                 created_at: 0,
                 fired_at: None,
                 error: None,
@@ -427,6 +433,9 @@ mod tests {
                 channel: Channel::Desktop,
                 enabled: true,
                 created_by: Creator::Claude,
+                side: None,
+                stop: None,
+                expires_at: None,
                 created_at: 0,
                 fired_at: None,
                 error: None,

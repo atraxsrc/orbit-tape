@@ -22,10 +22,10 @@ setups (at most 5 more calls). Then call track_record. If a tool fails, \
 keep going with the others and name what failed in the report.
 3. Alerts. Call list_alerts first. Then call create_alert at most the plan's \
 report.max_new_alerts times in this run. Take each one from a coin's alerts \
-list in roman_setups and pass its symbol, condition, price and message \
-exactly as given (do not shorten or reword the message), with exchange set to \
-the plan's universe exchange, channel to the plan's report.alert_channel, \
-frequency every_bar and timeframe 1h. \
+list in roman_setups and pass its symbol, condition, price, message, side, \
+stop (watch alerts only), frequency and expires_hours exactly as given (do not \
+shorten or reword the message), with exchange set to the plan's universe \
+exchange, channel to the plan's report.alert_channel and timeframe 1h. \
 Never create one that duplicates a saved alert (active, paused or fired) on \
 the same symbol and direction within 0.5% of the price; create_alert also \
 refuses those and answers duplicate true, which counts as already set, not \
@@ -167,7 +167,8 @@ mod tests {
         // to create_alert as they are.
         for part in [
             "alerts list in roman_setups",
-            "symbol, condition, price and message",
+            "symbol, condition, price, message, side, stop",
+            "frequency and expires_hours exactly as given",
             "kind flip",
             "kind watch",
         ] {

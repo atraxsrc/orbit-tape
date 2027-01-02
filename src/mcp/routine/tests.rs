@@ -172,6 +172,10 @@ fn roman_setups_apply_the_rules_to_the_universe() {
     assert_eq!(alert["symbol"], "BTC");
     assert_eq!(alert["condition"], "crosses_below");
     assert_eq!(alert["price"], 91999.0);
+    assert_eq!(alert["side"], "long");
+    assert_eq!(alert["stop"], 91215.7);
+    assert_eq!(alert["frequency"], "once");
+    assert_eq!(alert["expires_hours"], 48);
     let message = alert["message"].as_str().unwrap();
     for part in [
         "BTC long WATCH at the broken HTF level 91999 (support)",

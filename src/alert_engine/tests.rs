@@ -1,5 +1,5 @@
 use super::*;
-use data::config::alert_store::{Creator, PriceCross};
+use data::config::alert_store::{AlertSide, Creator, PriceCross};
 use exchange::adapter::Exchange;
 use std::path::Path;
 
@@ -83,6 +83,9 @@ fn alert(id: &str, kind: AlertKind, frequency: Frequency) -> StoredAlert {
         channel: Channel::Desktop,
         enabled: true,
         created_by: Creator::Claude,
+        side: None,
+        stop: None,
+        expires_at: None,
         created_at: 0,
         fired_at: None,
         error: None,
@@ -203,6 +206,124 @@ fn a_gap_after_a_reconnect_is_checked_with_candles() {
     let fired = core.on_gap(ticker, &[minute(1, 99_500.0), minute(2, 100_200.0)], 0);
     assert_eq!(fired.len(), 1);
     assert_eq!(fired[0].fired.bar_time, Some(HOUR + 2 * 60_000));
+}
+
+fn long(id: &str) -> StoredAlert {
+    StoredAlert {
+        side: Some(AlertSide::Long),
+        stop: Some(98_000.0),
+        message: "BTC long WATCH. Entry 100000, stop 98000.".to_owned(),
+        ..alert(
+            id,
+            AlertKind::Price {
+                cross: PriceCross::Below,
+                level: 100_000.0,
+            },
+            Frequency::Once,
+        )
+    }
+}
+
+#[test]
+fn a_trade_alert_starts_with_its_side_and_its_text() {
+    let paths = temp_paths("side");
+    let mut core = core_with(&paths, vec![long("long")], 0);
+    let ticker = ticker_info().ticker;
+    let fired = core.on_trades(ticker, &[(HOUR, 100_010.0), (HOUR + 1, 99_990.0)], 10);
+    assert_eq!(fired.len(), 1);
+    assert_eq!(
+        fired[0].outgoing.summary,
+        "LONG BTC: crossed below 100000.0"
+    );
+    assert!(
+        fired[0]
+            .outgoing
+            .body
+            .starts_with("BTC long WATCH. Entry 100000, stop 98000.\nPrice alert\nLast 99990.0")
+    );
+    assert_eq!(fired[0].fired.symbol, "BTCUSDT");
+    assert_eq!(fired[0].fired.condition, "LONG: crossed below 100000.0");
+}
+
+#[test]
+fn a_fired_alert_is_followed_to_its_stop_then_deleted() {
+    let paths = temp_paths("stop");
+    let own = alert(
+        "own",
+        AlertKind::Price {
+            cross: PriceCross::Above,
+            level: 120_000.0,
+        },
+        Frequency::EveryBar,
+    );
+    let mut core = core_with(&paths, vec![long("long"), own], 0);
+    let ticker = ticker_info().ticker;
+    let saved = || data::config::shared_file::read::<AlertStore>(&paths.store).unwrap();
+
+    let fired = core.on_trades(ticker, &[(HOUR, 100_010.0), (HOUR + 1, 99_990.0)], 10);
+    assert_eq!(fired.len(), 1);
+    clean_up(&paths, &mut core, 10);
+    assert!(core.store().get("long").unwrap().is_done());
+    assert_eq!(saved().alerts.len(), 2);
+
+    core.on_trades(ticker, &[(HOUR + 2, 98_000.1)], 20);
+    clean_up(&paths, &mut core, 20);
+    assert_eq!(saved().alerts.len(), 2);
+
+    core.on_trades(ticker, &[(HOUR + 3, 97_999.0)], 30);
+    clean_up(&paths, &mut core, 30);
+    for store in [core.store(), &saved()] {
+        assert!(store.get("long").is_none() && store.get("own").is_some());
+    }
+}
+
+#[test]
+fn prices_are_still_read_for_a_fired_alert_with_a_stop() {
+    let paths = temp_paths("stop-stream");
+    let fired = |id: &str, stop| StoredAlert {
+        enabled: false,
+        fired_at: Some(5),
+        stop,
+        ..long(id)
+    };
+    let core = core_with(&paths, vec![fired("with", Some(98_000.0))], 0);
+    assert_eq!(core.price_streams().len(), 1);
+    let core = core_with(&paths, vec![fired("without", None)], 0);
+    assert!(core.price_streams().is_empty());
+}
+
+#[test]
+fn a_stop_reached_during_a_gap_counts() {
+    let paths = temp_paths("stop-gap");
+    let mut core = core_with(&paths, vec![long("long")], 0);
+    let ticker = ticker_info().ticker;
+    core.on_trades(ticker, &[(HOUR, 100_500.0)], 0);
+    let crash = Kline::new(
+        HOUR + 60_000,
+        100_400.0,
+        100_450.0,
+        97_500.0,
+        98_500.0,
+        exchange::Volume::TotalOnly(exchange::unit::Qty::from_f64(1.0)),
+        ticker_info().min_ticksize,
+    );
+    // The entry was crossed on the way: told first, then deleted.
+    assert_eq!(core.on_gap(ticker, &[crash], 0).len(), 1);
+    clean_up(&paths, &mut core, 1);
+    assert!(core.store().alerts.is_empty());
+}
+
+#[test]
+fn an_alert_is_deleted_when_its_time_is_up() {
+    let paths = temp_paths("expiry");
+    let mut limited = long("limited");
+    limited.expires_at = Some(1_000);
+    let mut core = core_with(&paths, vec![limited, long("unlimited")], 0);
+    clean_up(&paths, &mut core, 999);
+    assert_eq!(core.store().alerts.len(), 2);
+    clean_up(&paths, &mut core, 1_000);
+    assert_eq!(core.store().alerts.len(), 1);
+    assert!(core.store().get("unlimited").is_some());
 }
 
 // -------------------------------------------------------------- indicator

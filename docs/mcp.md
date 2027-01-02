@@ -80,9 +80,9 @@ a desktop theme role such as `theme.danger` (`theme.text@f0` with alpha).
 | `test_indicator` | Same as `orbit-tape-indicator test`: check, then run on synthetic bars. | `path`, `namespace` |
 | `list_indicators` | Your installed indicators: name, ID, path relative to its indicators folder (`roman/roman-setup.ind`) with `source` `user` or `bundled`, inputs with defaults and options, and alert conditions. | none |
 | `alert_history` | The newest alerts that fired (in the app or `orbit-tape watch`), from the saved history: fire time, the bar it fired on (`bar_utc`, null for alerts saved by older versions), exchange, market, timeframe, condition, price (a number) and `missed_while_closed`. | `last` (default 20, at most 200) |
-| `create_alert` | Saves an alert: a price crossing a level, or an indicator's alert condition on a closed bar. Returns its ID, a one-line summary and whether a program runs the alerts now. | `symbol`, `exchange`, `market` (`perp` default, or `spot`: OKX USDT spot pairs such as `BTC-USDT`), `condition` (`crosses_above`, `crosses_below`, `crosses`, `indicator`), `price`, `indicator`, `alert` (one condition; default any), `inputs`, `timeframe` (default 1h), `frequency` (`every_bar` = every time, default, or `once`), `channel` (`desktop`, `ntfy`, `both`; default `both` once an ntfy topic is set, else `desktop`), `message` |
+| `create_alert` | Saves an alert: a price crossing a level, or an indicator's alert condition on a closed bar. Returns its ID, a one-line summary and whether a program runs the alerts now. | `symbol`, `exchange`, `market` (`perp` default, or `spot`: OKX USDT spot pairs such as `BTC-USDT`), `condition` (`crosses_above`, `crosses_below`, `crosses`, `indicator`), `price`, `indicator`, `alert` (one condition; default any), `inputs`, `timeframe` (default 1h), `frequency` (`every_bar` = every time, default, or `once`), `channel` (`desktop`, `ntfy`, `both`; default `both` once an ntfy topic is set, else `desktop`), `message`, `side` (`long`, `short`, `bullish`, `bearish`), `stop`, `expires_hours` |
 | `list_alerts` | The saved alerts with ID, summary, status (`active`, `paused`, `fired`), who made them and any error. | none |
-| `update_alert` | Changes an alert's price, direction, frequency, channel, message, or pauses/resumes it. | `id` and the fields to change |
+| `update_alert` | Changes an alert's price, direction, frequency, channel, message or time limit (`expires_hours`, 0 = none), or pauses/resumes it. | `id` and the fields to change |
 | `delete_alert` | Deletes an alert. | `id` |
 | `pause_alerts` / `resume_alerts` | Pauses or resumes alerts by ID, or all of them. Resuming all skips `once` alerts that already fired. | `ids` (optional) |
 | `get_plan` | Your trading plan file (see [Daily routine](#daily-routine)), checked, with the per-coin Roman Setup inputs and leverage filled in. | none |
@@ -225,6 +225,16 @@ alerts made in the app are saved there too.
   on every bar the condition is true. **`once`** fires and turns the alert
   off (status `fired`; resume it to re-arm). `every_time` and `once_only`
   are accepted as names too.
+- **Side first:** with `side` (`long`, `short`, or `bullish` / `bearish` for a
+  bias flip) the notification starts with it, e.g. `LONG BNB: crossed below
+  462.23`, followed by the alert's message.
+- **Alerts that delete themselves:** `expires_hours` deletes an alert after
+  that time, fired or not, and `stop` (with side `long` or `short`) as soon as
+  price reaches the trade's stop, also after the alert fired. The daily
+  report's alerts fire `once` and use both, with 48 hours. What fired stays in
+  the alert history. Alerts without them, such as the ones you make in the app
+  or ask Claude for, stay until you delete them. The program that runs the
+  alerts does this, so nothing is deleted while none is running.
 - **No duplicates:** `create_alert` does not make a price alert on the same
   pair and side within 0.5% of a saved one (active, paused or fired); it
   answers `duplicate: true` with the saved alert's ID.

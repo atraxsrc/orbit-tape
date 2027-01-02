@@ -77,19 +77,22 @@ fn saved_alerts(store: &AlertStore, runner: Runner) -> Element<'_, Message> {
     col.into()
 }
 
+fn local_time(time_ms: u64) -> Option<String> {
+    let time = chrono::DateTime::from_timestamp_millis(time_ms as i64)?;
+    Some(
+        time.with_timezone(&chrono::Local)
+            .format("%d %b %H:%M")
+            .to_string(),
+    )
+}
+
 fn saved_alert(alert: &StoredAlert) -> Element<'_, Message> {
     let by = match alert.created_by {
         Creator::App => "",
         Creator::Claude => "Claude",
     };
     // When it last fired, in local time; every-time alerts keep firing.
-    let fired = alert.fired_at.and_then(|ms| {
-        chrono::DateTime::from_timestamp_millis(ms as i64).map(|time| {
-            time.with_timezone(&chrono::Local)
-                .format("%d %b %H:%M")
-                .to_string()
-        })
-    });
+    let fired = alert.fired_at.and_then(local_time);
     let state = match (alert.is_done(), alert.enabled, fired) {
         (true, _, Some(time)) => format!("fired {time}"),
         (true, _, None) => "fired".to_owned(),
@@ -119,9 +122,15 @@ fn saved_alert(alert: &StoredAlert) -> Element<'_, Message> {
     .spacing(6)
     .align_y(Alignment::Center);
 
-    let mut condition = alert.condition();
+    let mut condition = match alert.side {
+        Some(side) => format!("{side}: {}", alert.condition()),
+        None => alert.condition(),
+    };
     if !alert.message.trim().is_empty() {
         condition = format!("{condition}\n{}", alert.message.trim());
+    }
+    if let Some(time) = alert.expires_at.and_then(local_time) {
+        condition = format!("{condition}\nDeletes itself {time}");
     }
     let id = alert.id.clone();
     let toggle_id = id.clone();

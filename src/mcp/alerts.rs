@@ -7,8 +7,8 @@ use super::{OrbitTapeMcp, inputs, market_id, symbol_coin, timeframe, to_text, ut
 use crate::headless::PerpExchange;
 use crate::headless::{alert_plots, indicator_config};
 use data::config::alert_store::{
-    AlertKind, AlertStore, Channel, Creator, DUPLICATE_PCT, Frequency, MAX_ACTIVE, PriceCross,
-    StoredAlert, trim_float,
+    AlertKind, AlertSide, AlertStore, Channel, Creator, DUPLICATE_PCT, Frequency, HOUR_MS,
+    MAX_ACTIVE, PriceCross, REPORT_ALERT_HOURS, StoredAlert, report_side, trim_float,
 };
 use data::config::shared_file;
 use exchange::Timeframe;
@@ -16,7 +16,7 @@ use rmcp::{handler::server::wrapper::Parameters, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CreateAlertParams {
@@ -54,6 +54,16 @@ pub struct CreateAlertParams {
     pub channel: Option<String>,
     /// Extra text for the notification.
     pub message: Option<String>,
+    /// long or short when the alert is for a trade, bullish or bearish for a
+    /// bias flip. The notification starts with it, e.g. "LONG BNB".
+    pub side: Option<String>,
+    /// The trade's stop price (needs side long or short): the alert is
+    /// deleted once price reaches it.
+    pub stop: Option<f64>,
+    /// Delete the alert after this many hours, fired or not. Default: it
+    /// stays until deleted. Leave out for alerts the user asked for, unless
+    /// they want a limit.
+    pub expires_hours: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -72,6 +82,8 @@ pub struct UpdateAlertParams {
     pub message: Option<String>,
     /// false pauses the alert, true resumes it.
     pub enabled: Option<bool>,
+    /// Delete the alert this many hours from now; 0 keeps it until deleted.
+    pub expires_hours: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -111,6 +123,47 @@ fn parse_channel(text: &str) -> Result<Channel, String> {
         "ntfy" | "phone" => Ok(Channel::Ntfy),
         "both" => Ok(Channel::Both),
         _ => Err(format!("unknown channel '{text}' (desktop, ntfy or both)")),
+    }
+}
+
+fn parse_side(text: &str) -> Result<AlertSide, String> {
+    match text.trim().to_lowercase().as_str() {
+        "long" => Ok(AlertSide::Long),
+        "short" => Ok(AlertSide::Short),
+        "bullish" => Ok(AlertSide::Bullish),
+        "bearish" => Ok(AlertSide::Bearish),
+        _ => Err(format!(
+            "unknown side '{text}' (long, short, bullish or bearish)"
+        )),
+    }
+}
+
+/// A stop belongs to a trade and lies beyond the alert's price.
+fn check_stop(stop: f64, side: Option<AlertSide>, kind: &AlertKind) -> Result<(), String> {
+    valid_price(stop)?;
+    let level = match kind {
+        AlertKind::Price { level, .. } => Some(*level),
+        AlertKind::Indicator { .. } => None,
+    };
+    match side {
+        Some(AlertSide::Long) if level.is_some_and(|level| stop >= level) => {
+            Err("the stop of a long must be below the alert price".to_owned())
+        }
+        Some(AlertSide::Short) if level.is_some_and(|level| stop <= level) => {
+            Err("the stop of a short must be above the alert price".to_owned())
+        }
+        Some(AlertSide::Long | AlertSide::Short) => Ok(()),
+        _ => Err("a stop needs side long or short".to_owned()),
+    }
+}
+
+/// When an alert is deleted that gets `hours` from now; 0 = never.
+fn expiry(hours: u64) -> Result<Option<u64>, String> {
+    const YEAR: u64 = 24 * 366;
+    match hours {
+        0 => Ok(None),
+        1..=YEAR => Ok(Some(exchange::UnixMs::now().as_u64() + hours * HOUR_MS)),
+        _ => Err(format!("expires_hours can be at most {YEAR}")),
     }
 }
 
@@ -198,6 +251,15 @@ pub fn alert_json(alert: &StoredAlert) -> Json {
     if !alert.message.is_empty() {
         out["message"] = json!(alert.message);
     }
+    if let Some(side) = alert.side {
+        out["side"] = json!(side);
+    }
+    if let Some(stop) = alert.stop {
+        out["stop"] = json!(stop);
+    }
+    if let Some(time) = alert.expires_at {
+        out["expires_utc"] = json!(utc(time as i64));
+    }
     if let Some(error) = &alert.error {
         out["error"] = json!(error);
     }
@@ -240,7 +302,7 @@ impl OrbitTapeMcp {
 #[tool_router(router = alert_tool_router, vis = "pub(crate)")]
 impl OrbitTapeMcp {
     #[tool(
-        description = "Create a saved alert that Orbit Tape runs (also while the app is closed, when the user runs orbit-tape watch): a price crossing a level on live trades, or an indicator's alert condition on a closed bar. On a USDT perpetual (default) or, with market spot, an OKX USDT spot pair such as BTC-USDT. Price alerts fire every time by default (each time price crosses, at most once per bar, and stay on until deleted); frequency once turns one off after it fires. A price alert on the same pair and side within 0.5% of any saved alert (active, paused or fired) is not created: the answer has duplicate true and the saved alert's ID. Returns the alert ID and a one-line summary. At most 50 active alerts. Only writes the local alerts file; places no orders."
+        description = "Create a saved alert that Orbit Tape runs (also while the app is closed, when the user runs orbit-tape watch): a price crossing a level on live trades, or an indicator's alert condition on a closed bar. On a USDT perpetual (default) or, with market spot, an OKX USDT spot pair such as BTC-USDT. Price alerts fire every time by default (each time price crosses, at most once per bar, and stay on until deleted); frequency once turns one off after it fires. A price alert on the same pair and side within 0.5% of any saved alert (active, paused or fired) is not created: the answer has duplicate true and the saved alert's ID. Returns the alert ID and a one-line summary. Pass side (long or short) when the alert is for a trade, so the notification says so first; stop and expires_hours delete the alert by itself once the setup is over. At most 50 active alerts. Only writes the local alerts file; places no orders."
     )]
     pub async fn create_alert(
         &self,
@@ -345,6 +407,22 @@ impl OrbitTapeMcp {
             .frequency
             .as_deref()
             .map_or(Ok(default_frequency), parse_frequency)?;
+        let message = params.message.unwrap_or_default().trim().to_owned();
+        // The daily report's text says what it is, should a field be left out.
+        let report = report_side(&message);
+        let side = match params.side.as_deref() {
+            Some(text) => Some(parse_side(text)?),
+            None => report.map(|(side, _)| side),
+        };
+        let stop = params.stop.or(report.and_then(|(_, stop)| stop));
+        if let Some(stop) = stop {
+            check_stop(stop, side, &kind)?;
+        }
+        let expires_at = match (params.expires_hours, report) {
+            (Some(hours), _) => expiry(hours)?,
+            (None, Some(_)) => expiry(REPORT_ALERT_HOURS)?,
+            (None, None) => None,
+        };
 
         let (ticker_info, last_close) = match market {
             Market::Perp => {
@@ -370,17 +448,23 @@ impl OrbitTapeMcp {
         };
 
         let alert = self.change_store(|store| {
+            let now = exchange::UnixMs::now().as_u64();
+            // An alert whose time is up must not count as a duplicate.
+            store.clean_up(now, &BTreeSet::new());
             let alert = StoredAlert {
                 id: store.new_id(),
                 ticker: ticker_info.ticker,
                 timeframe,
                 kind,
-                message: params.message.unwrap_or_default().trim().to_owned(),
+                message,
                 frequency,
                 channel,
                 enabled: true,
                 created_by: Creator::Claude,
-                created_at: exchange::UnixMs::now().as_u64(),
+                side,
+                stop,
+                expires_at,
+                created_at: now,
                 fired_at: None,
                 error: None,
             };
@@ -397,9 +481,13 @@ impl OrbitTapeMcp {
                 "duplicate": true,
                 "summary": alert.summary(),
                 "note": format!(
-                    "not created: saved alert {} is on the same pair and side within {}% (it stays until the user deletes it)",
+                    "not created: saved alert {} is on the same pair and side within {}% (it stays until {})",
                     alert.id,
-                    trim_float(DUPLICATE_PCT)
+                    trim_float(DUPLICATE_PCT),
+                    alert.expires_at.map_or_else(
+                        || "the user deletes it".to_owned(),
+                        |time| format!("{} UTC", utc(time as i64))
+                    )
                 ),
                 "alert": alert_json(&alert),
             }));
@@ -442,7 +530,7 @@ impl OrbitTapeMcp {
     }
 
     #[tool(
-        description = "Change a saved alert: price level and direction (price alerts), frequency, channel, message, or enabled (false pauses, true resumes). Returns the new summary."
+        description = "Change a saved alert: price level and direction (price alerts), frequency, channel, message, expires_hours, or enabled (false pauses, true resumes). Returns the new summary."
     )]
     pub async fn update_alert(
         &self,
@@ -467,6 +555,7 @@ impl OrbitTapeMcp {
             })
             .transpose()?;
         let price = params.price.map(valid_price).transpose()?;
+        let expires_at = params.expires_hours.map(expiry).transpose()?;
         let alert = self.change_store(|store| {
             if let Some(enabled) = params.enabled {
                 store.set_enabled(&params.id, enabled)?;
@@ -496,6 +585,9 @@ impl OrbitTapeMcp {
             }
             if let Some(channel) = channel {
                 alert.channel = channel;
+            }
+            if let Some(expires_at) = expires_at {
+                alert.expires_at = expires_at;
             }
             if let Some(message) = &params.message {
                 alert.message = message.trim().to_owned();

@@ -70,7 +70,8 @@ work; see [Credits](#credits).
   `alerts.json`, listed under the bell in the sidebar with pause, "Once only" or
   "Every time" (fires on each cross and stays on), and desktop, phone ([ntfy](https://ntfy.sh)) or both. Claude can
   create and manage them through the MCP server, on USDT perpetuals or OKX
-  spot pairs. They fire while the app is
+  spot pairs. Trade alerts start with LONG or SHORT, and the daily report's
+  delete themselves after 48 hours or at the trade's stop. They fire while the app is
   open, and with `orbit-tape watch` also while it is closed. See
   [docs/mcp.md](docs/mcp.md#alerts).
 - **Headless scan, watcher and MCP server:** `orbit-tape scan` runs an
