@@ -1,3 +1,11 @@
+orbit-tape (0.13.25-1) unstable; urgency=medium
+
+  * Alert history: Clear empties the list but no longer forgets what was
+    sent, so a restart in the same bar does not send an alert again.
+  * Security updates: serde_json, zbus and zvariant.
+
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Sat, 02 Jan 2027 13:05:32 +1100
+
 orbit-tape (0.13.24-1) unstable; urgency=medium
 
   * Settings: the time zone can be one of about 100 cities, daylight saving
