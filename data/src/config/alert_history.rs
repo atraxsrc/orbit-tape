@@ -56,6 +56,10 @@ pub struct AlertHistory {
     entries: VecDeque<FiredAlert>,
     /// How many of the newest entries the user has not seen yet.
     unread: usize,
+    /// Entries the user cleared, newest first: no longer listed, but still
+    /// the record of what was delivered.
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    cleared: VecDeque<FiredAlert>,
 }
 
 impl AlertHistory {
@@ -126,7 +130,7 @@ impl AlertHistory {
         let (Some(key), Some(bar_time)) = (&alert.condition_key, alert.bar_time) else {
             return false;
         };
-        self.entries.iter().any(|entry| {
+        self.entries.iter().chain(&self.cleared).any(|entry| {
             entry.bar_time == Some(bar_time)
                 && entry.condition_key.as_ref() == Some(key)
                 && entry.ticker == alert.ticker
@@ -170,8 +174,13 @@ impl AlertHistory {
         std::mem::replace(&mut self.unread, 0) != 0
     }
 
+    /// Empties the list. What was delivered stays known, so a restart in the
+    /// same bar does not deliver it again.
     pub fn clear(&mut self) {
-        self.entries.clear();
+        let mut cleared = std::mem::take(&mut self.entries);
+        cleared.append(&mut self.cleared);
+        cleared.truncate(CAPACITY);
+        self.cleared = cleared;
         self.unread = 0;
     }
 
@@ -264,6 +273,35 @@ mod tests {
             ..alert(1)
         };
         assert!(!history.was_delivered(&old));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cleared_alert_is_not_delivered_again() {
+        let dir = std::env::temp_dir().join(format!("orbit-tape-cleared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(ALERT_HISTORY_PATH);
+        AlertHistory::claim_in(&path, vec![alert(1), alert(2)]).unwrap();
+        for _ in 0..2 {
+            shared_file::update(&path, |history: &mut AlertHistory| history.clear()).unwrap();
+        }
+        let history = AlertHistory::load_from(&path);
+        assert!(history.is_empty());
+        assert_eq!(history.unread(), 0);
+
+        // A restart finds bar 2 again, and the next bar fires.
+        let (claimed, history) = AlertHistory::claim_in(&path, vec![alert(2), alert(3)]).unwrap();
+        assert_eq!(claimed, vec![alert(3)]);
+        assert_eq!(history.len(), 1);
+
+        // What is kept stays bounded.
+        let mut history = history;
+        for n in 10..(CAPACITY as u64 + 50) {
+            history.push(alert(n));
+        }
+        history.clear();
+        assert_eq!(history.cleared.len(), CAPACITY);
+        assert!(history.was_delivered(&alert(CAPACITY as u64 + 49)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
