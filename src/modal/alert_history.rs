@@ -1,6 +1,7 @@
 //! Sidebar alert list: the saved alerts (`alerts.json`, made in the app or
-//! by Claude) and, below, the alerts that fired, newest first. Clicking a
-//! fired alert focuses a chart pane showing that ticker.
+//! by Claude) and, below, the alerts that fired, newest first. Both can be
+//! copied as text and opened in a window of their own (a click, for a fired
+//! alert).
 
 use crate::style;
 use data::config::alert_history::{AlertHistory, FiredAlert};
@@ -10,9 +11,15 @@ use iced::{Alignment, Element, Length};
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    /// Focus the chart for the entry at this index (newest first).
-    Focus(usize),
+    /// Open the entry at this index (newest first) in the alert window.
+    OpenFired(usize),
+    /// Copy the entry at this index (newest first) as text.
+    CopyFired(usize),
     Clear,
+    /// Open a saved alert in the alert window.
+    Open(String),
+    /// Copy a saved alert as text.
+    Copy(String),
     /// Turn a saved alert on (resume) or off (pause).
     SetEnabled(String, bool),
     SetFrequency(String, Frequency),
@@ -86,6 +93,83 @@ fn local_time(time_ms: u64) -> Option<String> {
     )
 }
 
+/// What a saved alert's card says under its title: the condition, its
+/// message and when it deletes itself.
+fn details(alert: &StoredAlert) -> String {
+    let mut details = match alert.side {
+        Some(side) => format!("{side}: {}", alert.condition()),
+        None => alert.condition(),
+    };
+    if !alert.message.trim().is_empty() {
+        details = format!("{details}\n{}", alert.message.trim());
+    }
+    if let Some(time) = alert.expires_at.and_then(local_time) {
+        details = format!("{details}\nDeletes itself {time}");
+    }
+    details
+}
+
+fn title(alert: &StoredAlert) -> String {
+    format!(
+        "{} {} {}",
+        alert.symbol(),
+        alert.exchange_name(),
+        alert.timeframe
+    )
+}
+
+/// A saved alert as text for the clipboard.
+pub fn saved_text(alert: &StoredAlert) -> String {
+    format!("{}\n{}", title(alert), details(alert))
+}
+
+/// A fired alert as text for the clipboard, with the message of the `saved`
+/// alert it came from: the history does not keep that.
+pub fn fired_text(alert: &FiredAlert, saved: Option<&StoredAlert>) -> String {
+    let time = local_time(alert.fired_at).unwrap_or_default();
+    let mut copied = format!(
+        "{} {} {}\n{}\nFired {time} at {}",
+        alert.symbol,
+        alert.exchange,
+        alert.basis,
+        fired_condition(alert),
+        alert.price
+    );
+    if let Some(message) = saved
+        .map(|saved| saved.message.trim())
+        .filter(|message| !message.is_empty())
+    {
+        copied = format!("{copied}\n{message}");
+    }
+    copied
+}
+
+/// The saved alert a fired one came from, unless it was deleted since.
+pub fn saved_source<'a>(store: &'a AlertStore, alert: &FiredAlert) -> Option<&'a StoredAlert> {
+    let id = alert.condition_key.as_deref()?.strip_prefix("alert/")?;
+    store.get(id.split('/').next()?)
+}
+
+fn fired_condition(alert: &FiredAlert) -> String {
+    if alert.missed {
+        format!(
+            "{}: {} ({})",
+            alert.source,
+            alert.condition,
+            crate::alerts::MISSED_LABEL
+        )
+    } else {
+        format!("{}: {}", alert.source, alert.condition)
+    }
+}
+
+fn action(label: &str, message: Message) -> Element<'_, Message> {
+    button(text(label).size(style::text_size::SMALL))
+        .on_press(message)
+        .style(|theme, status| style::button::transparent(theme, status, false))
+        .into()
+}
+
 fn saved_alert(alert: &StoredAlert) -> Element<'_, Message> {
     let by = match alert.created_by {
         Creator::App => "",
@@ -102,13 +186,7 @@ fn saved_alert(alert: &StoredAlert) -> Element<'_, Message> {
         (false, false, None) => "paused".to_owned(),
     };
     let title = row![
-        text(format!(
-            "{} {} {}",
-            alert.symbol(),
-            alert.exchange_name(),
-            alert.timeframe
-        ))
-        .size(style::text_size::BODY),
+        text(title(alert)).size(style::text_size::BODY),
         space::horizontal(),
         text(by)
             .size(style::text_size::SMALL)
@@ -122,24 +200,22 @@ fn saved_alert(alert: &StoredAlert) -> Element<'_, Message> {
     .spacing(6)
     .align_y(Alignment::Center);
 
-    let mut condition = match alert.side {
-        Some(side) => format!("{side}: {}", alert.condition()),
-        None => alert.condition(),
-    };
-    if !alert.message.trim().is_empty() {
-        condition = format!("{condition}\n{}", alert.message.trim());
-    }
-    if let Some(time) = alert.expires_at.and_then(local_time) {
-        condition = format!("{condition}\nDeletes itself {time}");
-    }
     let id = alert.id.clone();
-    let toggle_id = id.clone();
     let frequency_id = id.clone();
     let channel_id = id.clone();
-    let controls = row![
-        button(text(if alert.enabled { "Pause" } else { "Resume" }).size(style::text_size::SMALL))
-            .on_press(Message::SetEnabled(toggle_id, !alert.enabled))
-            .style(|theme, status| style::button::transparent(theme, status, false)),
+    let actions = row![
+        action("Open", Message::Open(id.clone())),
+        action("Copy", Message::Copy(id.clone())),
+        space::horizontal(),
+        action(
+            if alert.enabled { "Pause" } else { "Resume" },
+            Message::SetEnabled(id.clone(), !alert.enabled)
+        ),
+        action("Delete", Message::Delete(id)),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    let delivery = row![
         pick_list(Frequency::ALL, Some(alert.frequency), move |frequency| {
             Message::SetFrequency(frequency_id.clone(), frequency)
         })
@@ -148,18 +224,15 @@ fn saved_alert(alert: &StoredAlert) -> Element<'_, Message> {
             Message::SetChannel(channel_id.clone(), channel)
         })
         .text_size(style::text_size::SMALL),
-        space::horizontal(),
-        button(text("Delete").size(style::text_size::SMALL))
-            .on_press(Message::Delete(id))
-            .style(|theme, status| style::button::transparent(theme, status, false)),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
 
     let mut col = column![
         title,
-        text(condition).size(style::text_size::SMALL),
-        controls
+        text(details(alert)).size(style::text_size::SMALL),
+        delivery,
+        actions
     ]
     .spacing(4);
     if let Some(error) = &alert.error {
@@ -226,27 +299,99 @@ fn entry(index: usize, alert: &FiredAlert, unread: bool) -> Element<'_, Message>
     .align_y(Alignment::Center);
 
     let bottom = row![
-        text(if alert.missed {
-            format!(
-                "{}: {} ({})",
-                alert.source,
-                alert.condition,
-                crate::alerts::MISSED_LABEL
-            )
-        } else {
-            format!("{}: {}", alert.source, alert.condition)
-        })
-        .size(style::text_size::SMALL)
-        .width(Length::Fill),
+        text(fired_condition(alert))
+            .size(style::text_size::SMALL)
+            .width(Length::Fill),
         text(&alert.price).size(style::text_size::SMALL),
     ]
     .spacing(6)
     .padding(iced::padding::left(14));
 
-    button(column![top, bottom].spacing(2))
-        .width(Length::Fill)
-        .padding([4, 6])
-        .on_press(Message::Focus(index))
-        .style(|theme, status| style::button::menu_body(theme, status, false))
-        .into()
+    row![
+        button(column![top, bottom].spacing(2))
+            .width(Length::Fill)
+            .padding([4, 6])
+            .on_press(Message::OpenFired(index))
+            .style(|theme, status| style::button::menu_body(theme, status, false)),
+        action("Copy", Message::CopyFired(index)),
+    ]
+    .spacing(2)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use data::config::alert_store::{AlertKind, AlertSide, PriceCross};
+    use exchange::adapter::Exchange;
+    use exchange::{Ticker, Timeframe};
+
+    fn ticker() -> Ticker {
+        Ticker::new("TRX-USDT-SWAP", Exchange::OkexLinear)
+    }
+
+    fn saved() -> StoredAlert {
+        StoredAlert {
+            id: "a1".to_owned(),
+            ticker: ticker(),
+            timeframe: Timeframe::H1,
+            kind: AlertKind::Price {
+                cross: PriceCross::Below,
+                level: 0.28368,
+            },
+            message: " Entry 0.28368, stop 0.28241. ".to_owned(),
+            frequency: Frequency::Once,
+            channel: Channel::Both,
+            enabled: true,
+            created_by: Creator::Claude,
+            side: Some(AlertSide::Long),
+            stop: None,
+            expires_at: None,
+            created_at: 1,
+            fired_at: None,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn a_saved_alert_copies_what_its_card_says() {
+        let alert = saved();
+        assert_eq!(
+            saved_text(&alert),
+            "TRX-USDT-SWAP OKX 1h\n\
+             LONG: price crosses below 0.28368\n\
+             Entry 0.28368, stop 0.28241."
+        );
+    }
+
+    #[test]
+    fn a_fired_alert_copies_its_condition_and_price() {
+        let alert = FiredAlert {
+            fired_at: 1_767_000_000_000,
+            ticker: ticker(),
+            basis: data::chart::Basis::Time(Timeframe::H1),
+            symbol: "TRX-USDT-SWAP".to_owned(),
+            exchange: "OKX".to_owned(),
+            source: "Price alert".to_owned(),
+            condition: "price crosses below 0.28368".to_owned(),
+            price: "0.28360".to_owned(),
+            bar_time: None,
+            condition_key: Some("alert/a1/plot".to_owned()),
+            missed: false,
+        };
+        let copied = fired_text(&alert, None);
+        assert!(
+            copied.starts_with(
+                "TRX-USDT-SWAP OKX 1h\nPrice alert: price crosses below 0.28368\nFired "
+            )
+        );
+        assert!(copied.ends_with(" at 0.28360"));
+
+        let mut store = AlertStore::default();
+        assert!(saved_source(&store, &alert).is_none());
+        store.add(saved()).unwrap();
+        let copied = fired_text(&alert, saved_source(&store, &alert));
+        assert!(copied.ends_with(" at 0.28360\nEntry 0.28368, stop 0.28241."));
+    }
 }

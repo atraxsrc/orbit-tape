@@ -1235,6 +1235,33 @@ impl Dashboard {
             }
         }
         let (window, pane, _) = best?;
+        self.reveal_pane(main_window, window, pane);
+        Some(window)
+    }
+
+    /// Focuses a candle chart to load another market into: the focused one,
+    /// else the one focused last, else the first. Returns the window that
+    /// holds it, or `None` when this layout has no candle chart.
+    pub fn focus_any_chart(&mut self, main_window: window::Id) -> Option<window::Id> {
+        let is_chart = |(window, pane): &(window::Id, pane_grid::Pane)| {
+            self.get_pane(main_window, *window, *pane)
+                .is_some_and(|state| matches!(state.content, pane::Content::Kline { .. }))
+        };
+        let (window, pane) = self
+            .focus
+            .filter(is_chart)
+            .or_else(|| self.chart_focus.filter(is_chart))
+            .or_else(|| {
+                self.iter_all_panes(main_window)
+                    .map(|(window, pane, _)| (window, pane))
+                    .find(is_chart)
+            })?;
+        self.reveal_pane(main_window, window, pane);
+        Some(window)
+    }
+
+    /// Focuses `pane`, out from behind a maximized one.
+    fn reveal_pane(&mut self, main_window: window::Id, window: window::Id, pane: pane_grid::Pane) {
         if window == main_window
             && let Some(maximized) = self.panes.maximized()
             && maximized != pane
@@ -1242,7 +1269,6 @@ impl Dashboard {
             self.panes.restore();
         }
         self.set_focus(window, pane);
-        Some(window)
     }
 
     /// Tell every chart pane, including popouts, that the indicator catalog
@@ -1594,5 +1620,84 @@ impl From<fetcher::FetchUpdate> for Message {
                 req_id,
             } => Message::ErrorOccurred(Some(pane_id), DashboardError::Fetch(error, req_id)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pane_with(content: pane::Content) -> Configuration<pane::State> {
+        Configuration::Pane(pane::State::from_config(
+            content,
+            vec![],
+            data::layout::pane::Settings::default(),
+            None,
+        ))
+    }
+
+    fn candles() -> pane::Content {
+        pane::Content::Kline {
+            chart: None,
+            layout: None,
+        }
+    }
+
+    fn dashboard(a: pane::Content, b: pane::Content) -> Dashboard {
+        Dashboard {
+            panes: pane_grid::State::with_configuration(Configuration::Split {
+                axis: pane_grid::Axis::Vertical,
+                ratio: 0.5,
+                a: Box::new(pane_with(a)),
+                b: Box::new(pane_with(b)),
+            }),
+            ..Dashboard::default()
+        }
+    }
+
+    fn find(dashboard: &Dashboard, chart: bool) -> pane_grid::Pane {
+        dashboard
+            .panes
+            .iter()
+            .find(|(_, state)| matches!(state.content, pane::Content::Kline { .. }) == chart)
+            .map(|(pane, _)| *pane)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_chart_is_found_with_nothing_or_another_pane_in_focus() {
+        let main = window::Id::unique();
+        let mut dashboard = dashboard(pane::Content::Ladder(None), candles());
+        let (ladder, chart) = (find(&dashboard, false), find(&dashboard, true));
+        assert_eq!(dashboard.focus, None);
+        assert_eq!(dashboard.focus_any_chart(main), Some(main));
+        assert_eq!(dashboard.focus, Some((main, chart)));
+
+        dashboard.set_focus(main, ladder);
+        dashboard.panes.maximize(ladder);
+        assert_eq!(dashboard.focus_any_chart(main), Some(main));
+        assert_eq!(dashboard.focus, Some((main, chart)));
+        assert_eq!(dashboard.panes.maximized(), None);
+    }
+
+    #[test]
+    fn the_chart_focused_last_comes_before_the_others() {
+        let main = window::Id::unique();
+        let mut dashboard = dashboard(candles(), candles());
+        let panes: Vec<_> = dashboard.panes.iter().map(|(pane, _)| *pane).collect();
+        for pane in panes {
+            dashboard.set_focus(main, pane);
+            dashboard.clear_focus();
+            dashboard.focus_any_chart(main);
+            assert_eq!(dashboard.focus, Some((main, pane)));
+        }
+    }
+
+    #[test]
+    fn a_layout_without_candles_keeps_its_focus() {
+        let main = window::Id::unique();
+        let mut dashboard = dashboard(pane::Content::Ladder(None), pane::Content::Starter);
+        assert_eq!(dashboard.focus_any_chart(main), None);
+        assert_eq!(dashboard.focus, None);
     }
 }
