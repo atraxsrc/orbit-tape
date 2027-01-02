@@ -30,7 +30,7 @@ panel applet for unread alerts and daily reports."""
 # $auto finds directly linked libraries (ALSA). Graphics, Wayland and
 # keyboard libraries are loaded at runtime with dlopen, so they are listed
 # here. Wayland only: there is no X11 backend.
-depends = "$auto, libvulkan1, libwayland-client0, libwayland-egl1, libegl1, libxkbcommon0"
+depends = "$auto, libvulkan1, libwayland-client0, libwayland-egl1, libegl1, libxkbcommon0, tzdata"
 recommends = "mesa-vulkan-drivers"
 assets = [
     ["target/release/orbit-tape", "usr/bin/", "755"],
@@ -78,7 +78,8 @@ members = [ "applet", "data", "exchange", "indicator-engine"]
 [workspace.dependencies]
 iced_core = { version = "0.14.0", features = ["serde"] }
 chrono = { version = "0.4.44", default-features = false, features = ["serde", "now", "clock"] }
-chrono-tz = { version = "0.10.4", default-features = false }
+# City time zones, read from the system's tz database so its updates apply.
+jiff = { version = "1.1", default-features = false, features = ["std", "tzdb-zoneinfo"] }
 serde = { version = "1.0.228", default-features = false, features = ["derive"] }
 serde_json = "1.0.149"
 log = "0.4.29"

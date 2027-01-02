@@ -1,120 +1,119 @@
-use chrono::{DateTime, Datelike, Months, Offset, TimeZone};
-use chrono_tz::Tz;
+use chrono::{DateTime, Datelike, FixedOffset, Months, TimeZone};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
 const ORIGIN_YEAR: i32 = 2000;
 
-/// The cities offered in the settings, about the list TradingView has. Any
-/// other tz database name works too when written into the saved state.
-const CITIES: &[Tz] = &[
-    Tz::Pacific__Honolulu,
-    Tz::America__Anchorage,
-    Tz::America__Juneau,
-    Tz::America__Los_Angeles,
-    Tz::America__Phoenix,
-    Tz::America__Vancouver,
-    Tz::America__Denver,
-    Tz::America__Mexico_City,
-    Tz::America__El_Salvador,
-    Tz::America__Bogota,
-    Tz::America__Chicago,
-    Tz::America__Lima,
-    Tz::America__Caracas,
-    Tz::America__New_York,
-    Tz::America__Santiago,
-    Tz::America__Toronto,
-    Tz::America__Halifax,
-    Tz::America__St_Johns,
-    Tz::America__Argentina__Buenos_Aires,
-    Tz::America__Sao_Paulo,
-    Tz::Atlantic__Azores,
-    Tz::Atlantic__Reykjavik,
-    Tz::Africa__Casablanca,
-    Tz::Africa__Lagos,
-    Tz::Africa__Tunis,
-    Tz::Africa__Johannesburg,
-    Tz::Africa__Cairo,
-    Tz::Africa__Nairobi,
-    Tz::Europe__Dublin,
-    Tz::Europe__Lisbon,
-    Tz::Europe__London,
-    Tz::Europe__Amsterdam,
-    Tz::Europe__Belgrade,
-    Tz::Europe__Berlin,
-    Tz::Europe__Bratislava,
-    Tz::Europe__Brussels,
-    Tz::Europe__Budapest,
-    Tz::Europe__Copenhagen,
-    Tz::Europe__Luxembourg,
-    Tz::Europe__Madrid,
-    Tz::Europe__Malta,
-    Tz::Europe__Oslo,
-    Tz::Europe__Paris,
-    Tz::Europe__Prague,
-    Tz::Europe__Rome,
-    Tz::Europe__Stockholm,
-    Tz::Europe__Vienna,
-    Tz::Europe__Warsaw,
-    Tz::Europe__Zurich,
-    Tz::Europe__Athens,
-    Tz::Europe__Bucharest,
-    Tz::Europe__Helsinki,
-    Tz::Europe__Kyiv,
-    Tz::Europe__Riga,
-    Tz::Europe__Tallinn,
-    Tz::Europe__Vilnius,
-    Tz::Europe__Istanbul,
-    Tz::Europe__Moscow,
-    Tz::Asia__Nicosia,
-    Tz::Asia__Jerusalem,
-    Tz::Asia__Bahrain,
-    Tz::Asia__Kuwait,
-    Tz::Asia__Qatar,
-    Tz::Asia__Riyadh,
-    Tz::Asia__Tehran,
-    Tz::Asia__Dubai,
-    Tz::Asia__Muscat,
-    Tz::Asia__Kabul,
-    Tz::Asia__Ashgabat,
-    Tz::Asia__Karachi,
-    Tz::Asia__Almaty,
-    Tz::Asia__Colombo,
-    Tz::Asia__Kolkata,
-    Tz::Asia__Kathmandu,
-    Tz::Asia__Dhaka,
-    Tz::Asia__Yangon,
-    Tz::Asia__Bangkok,
-    Tz::Asia__Ho_Chi_Minh,
-    Tz::Asia__Jakarta,
-    Tz::Asia__Chongqing,
-    Tz::Asia__Hong_Kong,
-    Tz::Asia__Kuala_Lumpur,
-    Tz::Asia__Manila,
-    Tz::Asia__Shanghai,
-    Tz::Asia__Singapore,
-    Tz::Asia__Taipei,
-    Tz::Asia__Seoul,
-    Tz::Asia__Tokyo,
-    Tz::Australia__Perth,
-    Tz::Australia__Darwin,
-    Tz::Australia__Adelaide,
-    Tz::Australia__Brisbane,
-    Tz::Australia__Sydney,
-    Tz::Pacific__Norfolk,
-    Tz::Pacific__Auckland,
-    Tz::Pacific__Chatham,
-    Tz::Pacific__Fakaofo,
+/// The cities offered in the settings by tz database name, about the list
+/// TradingView has.
+const CITIES: &[&str] = &[
+    "Pacific/Honolulu",
+    "America/Anchorage",
+    "America/Juneau",
+    "America/Los_Angeles",
+    "America/Phoenix",
+    "America/Vancouver",
+    "America/Denver",
+    "America/Mexico_City",
+    "America/El_Salvador",
+    "America/Bogota",
+    "America/Chicago",
+    "America/Lima",
+    "America/Caracas",
+    "America/New_York",
+    "America/Santiago",
+    "America/Toronto",
+    "America/Halifax",
+    "America/St_Johns",
+    "America/Argentina/Buenos_Aires",
+    "America/Sao_Paulo",
+    "Atlantic/Azores",
+    "Atlantic/Reykjavik",
+    "Africa/Casablanca",
+    "Africa/Lagos",
+    "Africa/Tunis",
+    "Africa/Johannesburg",
+    "Africa/Cairo",
+    "Africa/Nairobi",
+    "Europe/Dublin",
+    "Europe/Lisbon",
+    "Europe/London",
+    "Europe/Amsterdam",
+    "Europe/Belgrade",
+    "Europe/Berlin",
+    "Europe/Bratislava",
+    "Europe/Brussels",
+    "Europe/Budapest",
+    "Europe/Copenhagen",
+    "Europe/Luxembourg",
+    "Europe/Madrid",
+    "Europe/Malta",
+    "Europe/Oslo",
+    "Europe/Paris",
+    "Europe/Prague",
+    "Europe/Rome",
+    "Europe/Stockholm",
+    "Europe/Vienna",
+    "Europe/Warsaw",
+    "Europe/Zurich",
+    "Europe/Athens",
+    "Europe/Bucharest",
+    "Europe/Helsinki",
+    "Europe/Kyiv",
+    "Europe/Riga",
+    "Europe/Tallinn",
+    "Europe/Vilnius",
+    "Europe/Istanbul",
+    "Europe/Moscow",
+    "Asia/Nicosia",
+    "Asia/Jerusalem",
+    "Asia/Bahrain",
+    "Asia/Kuwait",
+    "Asia/Qatar",
+    "Asia/Riyadh",
+    "Asia/Tehran",
+    "Asia/Dubai",
+    "Asia/Muscat",
+    "Asia/Kabul",
+    "Asia/Ashgabat",
+    "Asia/Karachi",
+    "Asia/Almaty",
+    "Asia/Colombo",
+    "Asia/Kolkata",
+    "Asia/Kathmandu",
+    "Asia/Dhaka",
+    "Asia/Yangon",
+    "Asia/Bangkok",
+    "Asia/Ho_Chi_Minh",
+    "Asia/Jakarta",
+    "Asia/Hong_Kong",
+    "Asia/Kuala_Lumpur",
+    "Asia/Manila",
+    "Asia/Shanghai",
+    "Asia/Singapore",
+    "Asia/Taipei",
+    "Asia/Seoul",
+    "Asia/Tokyo",
+    "Australia/Perth",
+    "Australia/Darwin",
+    "Australia/Adelaide",
+    "Australia/Brisbane",
+    "Australia/Sydney",
+    "Pacific/Norfolk",
+    "Pacific/Auckland",
+    "Pacific/Chatham",
+    "Pacific/Fakaofo",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
-#[serde(from = "SavedTimezone", into = "SavedTimezone")]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
+#[serde(into = "SavedTimezone")]
 pub enum UserTimezone {
     #[default]
     Utc,
     /// The computer's own time zone.
     Local,
-    City(Tz),
+    /// One of [`CITIES`].
+    City(&'static str),
 }
 
 /// Specifies the *purpose* of a timestamp label when requesting a formatted
@@ -135,12 +134,13 @@ pub enum TimeLabelKind<'a> {
 }
 
 impl UserTimezone {
-    /// Every choice for the settings: UTC, local, then the cities from west
-    /// to east by their offset right now.
+    /// Every choice for the settings: UTC, local, then the cities the system
+    /// knows from west to east by their offset right now.
     pub fn all() -> Vec<Self> {
         let now = chrono::Utc::now();
-        let mut cities: Vec<Tz> = CITIES.to_vec();
-        cities.sort_by_cached_key(|zone| (Self::City(*zone).offset_secs(now), city_name(*zone)));
+        let mut cities: Vec<&'static str> = CITIES.to_vec();
+        cities.retain(|name| city_zone(name).is_some());
+        cities.sort_by_cached_key(|name| (Self::City(name).offset_secs(now), city_name(name)));
         [Self::Utc, Self::Local]
             .into_iter()
             .chain(cities.into_iter().map(Self::City))
@@ -149,10 +149,7 @@ impl UserTimezone {
 
     /// Seconds this zone is ahead of UTC at `datetime`.
     fn offset_secs(&self, datetime: DateTime<chrono::Utc>) -> i32 {
-        self.to_user_datetime(datetime)
-            .offset()
-            .fix()
-            .local_minus_utc()
+        self.to_user_datetime(datetime).offset().local_minus_utc()
     }
 
     pub fn to_user_datetime(
@@ -194,7 +191,7 @@ impl UserTimezone {
         let time_with_zone = match self {
             UserTimezone::Local => datetime.with_timezone(&chrono::Local).fixed_offset(),
             UserTimezone::Utc => datetime.fixed_offset(),
-            UserTimezone::City(zone) => datetime.with_timezone(zone).fixed_offset(),
+            UserTimezone::City(name) => datetime.with_timezone(&city_offset(name, datetime)),
         };
 
         formatter(time_with_zone)
@@ -242,7 +239,9 @@ impl UserTimezone {
         match self {
             UserTimezone::Utc => datetime.date_naive(),
             UserTimezone::Local => datetime.with_timezone(&chrono::Local).date_naive(),
-            UserTimezone::City(zone) => datetime.with_timezone(zone).date_naive(),
+            UserTimezone::City(name) => datetime
+                .with_timezone(&city_offset(name, datetime))
+                .date_naive(),
         }
     }
 
@@ -253,7 +252,10 @@ impl UserTimezone {
         let utc = match self {
             UserTimezone::Utc => date.and_hms_opt(0, 0, 0)?.and_utc(),
             UserTimezone::Local => start_of_day(&chrono::Local, date)?,
-            UserTimezone::City(zone) => start_of_day(zone, date)?,
+            UserTimezone::City(name) => match city_zone(name) {
+                Some(zone) => return city_start_of_day(zone, date),
+                None => date.and_hms_opt(0, 0, 0)?.and_utc(),
+            },
         };
         utc.timestamp_millis().try_into().ok()
     }
@@ -348,6 +350,37 @@ fn advance_to_grid(step: u64, offset: i64) -> u64 {
     ((step - offset.rem_euclid(step)) % step) as u64
 }
 
+/// A city's zone from the system's tz database, which jiff keeps in memory
+/// and rereads when it was updated. `None` when the system does not have it.
+fn city_zone(name: &str) -> Option<jiff::tz::TimeZone> {
+    jiff::tz::TimeZone::get(name).ok()
+}
+
+/// A city's offset from UTC at `datetime`; none for an unknown city.
+fn city_offset(name: &str, datetime: DateTime<chrono::Utc>) -> FixedOffset {
+    let utc = FixedOffset::east_opt(0).expect("zero is a valid offset");
+    let Some(zone) = city_zone(name) else {
+        return utc;
+    };
+    jiff::Timestamp::from_millisecond(datetime.timestamp_millis())
+        .ok()
+        .and_then(|time| FixedOffset::east_opt(zone.to_offset(time).seconds()))
+        .unwrap_or(utc)
+}
+
+/// The first moment of `date` in a city's `zone`, as UTC ms. Not midnight on
+/// the day that clocks skip it (Cairo, Santiago, the Azores).
+fn city_start_of_day(zone: jiff::tz::TimeZone, date: chrono::NaiveDate) -> Option<u64> {
+    let date = jiff::civil::Date::new(
+        date.year().try_into().ok()?,
+        date.month().try_into().ok()?,
+        date.day().try_into().ok()?,
+    )
+    .ok()?;
+    let start = date.to_zoned_datetime(zone).ok()?.start_of_day().ok()?;
+    start.timestamp().as_millisecond().try_into().ok()
+}
+
 /// The first moment of `date` in `zone`. That is midnight, except in zones
 /// that change their clocks at midnight (Cairo, Santiago, the Azores): there
 /// the day can start at 01:00, and a repeated midnight must not resolve to a
@@ -381,17 +414,14 @@ fn format_offset(offset_secs: i32) -> String {
 
 /// The name shown for a zone: the city of its tz database name, or the
 /// current name where that one is outdated or not a city people look for.
-fn city_name(zone: Tz) -> String {
-    match zone {
-        Tz::Pacific__Auckland => "New Zealand".to_string(),
-        Tz::Pacific__Chatham => "Chatham Islands".to_string(),
-        Tz::Pacific__Fakaofo => "Tokelau".to_string(),
-        Tz::Pacific__Norfolk => "Norfolk Island".to_string(),
-        Tz::America__St_Johns => "St. John's".to_string(),
-        _ => {
-            let name = zone.name();
-            name.rsplit('/').next().unwrap_or(name).replace('_', " ")
-        }
+fn city_name(name: &str) -> String {
+    match name {
+        "Pacific/Auckland" => "New Zealand".to_string(),
+        "Pacific/Chatham" => "Chatham Islands".to_string(),
+        "Pacific/Fakaofo" => "Tokelau".to_string(),
+        "Pacific/Norfolk" => "Norfolk Island".to_string(),
+        "America/St_Johns" => "St. John's".to_string(),
+        _ => name.rsplit('/').next().unwrap_or(name).replace('_', " "),
     }
 }
 
@@ -401,7 +431,7 @@ impl fmt::Display for UserTimezone {
         match self {
             UserTimezone::Utc => write!(f, "UTC"),
             UserTimezone::Local => write!(f, "Local ({offset})"),
-            UserTimezone::City(zone) => write!(f, "({offset}) {}", city_name(*zone)),
+            UserTimezone::City(name) => write!(f, "({offset}) {}", city_name(name)),
         }
     }
 }
@@ -418,14 +448,21 @@ struct SavedTimezone {
     timezone_city: Option<String>,
 }
 
+// Derived, this would ask for input that lives forever, for the city's name.
+impl<'de> Deserialize<'de> for UserTimezone {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        SavedTimezone::deserialize(deserializer).map(Self::from)
+    }
+}
+
 impl From<SavedTimezone> for UserTimezone {
     /// Anything unknown becomes UTC, so a bad name never costs the user the
     /// rest of the saved state.
     fn from(saved: SavedTimezone) -> Self {
         if let Some(name) = saved.timezone_city {
-            match name.parse() {
-                Ok(zone) => return UserTimezone::City(zone),
-                Err(_) => log::warn!("Unknown time zone '{name}' in the saved state"),
+            match CITIES.iter().find(|city| **city == name) {
+                Some(city) => return UserTimezone::City(city),
+                None => log::warn!("Unknown time zone '{name}' in the saved state"),
             }
         }
         if saved.timezone.eq_ignore_ascii_case("local") {
@@ -441,7 +478,7 @@ impl From<UserTimezone> for SavedTimezone {
         let (timezone, city) = match timezone {
             UserTimezone::Utc => ("UTC", None),
             UserTimezone::Local => ("Local", None),
-            UserTimezone::City(zone) => ("UTC", Some(zone.name().to_string())),
+            UserTimezone::City(name) => ("UTC", Some(name.to_string())),
         };
         SavedTimezone {
             timezone: timezone.to_string(),
@@ -459,11 +496,26 @@ mod tests {
         text.parse().unwrap()
     }
 
+    #[test]
+    fn the_system_knows_every_city() {
+        for name in CITIES {
+            assert!(city_zone(name).is_some(), "{name} (is tzdata installed?)");
+        }
+        // One it does not know shows UTC instead of failing.
+        let unknown = UserTimezone::City("Mars/Olympus");
+        assert_eq!(unknown.offset_secs(chrono::Utc::now()), 0);
+        let date = NaiveDate::from_ymd_opt(2026, 7, 1).unwrap();
+        assert_eq!(
+            unknown.local_midnight_utc_ms(date),
+            UserTimezone::Utc.local_midnight_utc_ms(date)
+        );
+    }
+
     /// The axis walks from day to day with these; a day that cannot be found
     /// ends the labels, and one that does not advance would never end.
     #[test]
     fn every_day_of_every_city_starts_on_its_date_and_advances() {
-        for &zone in CITIES {
+        for zone in CITIES.iter().copied() {
             let timezone = UserTimezone::City(zone);
             let mut date = NaiveDate::from_ymd_opt(2015, 1, 1).unwrap();
             let end = NaiveDate::from_ymd_opt(2036, 1, 1).unwrap();
@@ -490,14 +542,14 @@ mod tests {
     fn a_day_without_midnight_starts_when_the_clock_does() {
         // Cairo went from 00:00 to 01:00 on 26 April 2024.
         let date = NaiveDate::from_ymd_opt(2024, 4, 26).unwrap();
-        let start = UserTimezone::City(Tz::Africa__Cairo).local_midnight_utc_ms(date);
+        let start = UserTimezone::City("Africa/Cairo").local_midnight_utc_ms(date);
         let expected = utc("2024-04-25T22:00:00Z").timestamp_millis() as u64;
         assert_eq!(start, Some(expected));
     }
 
     #[test]
     fn cities_follow_daylight_saving() {
-        let new_york = UserTimezone::City(Tz::America__New_York);
+        let new_york = UserTimezone::City("America/New_York");
         let clock = |time: &str| {
             new_york
                 .format_with_kind(utc(time).timestamp_millis(), TimeLabelKind::Custom("%H:%M"))
@@ -524,7 +576,7 @@ mod tests {
         assert_eq!(format_offset(-5 * 3600), "UTC-5");
         assert_eq!(format_offset(5 * 3600 + 1800), "UTC+5:30");
         assert_eq!(format_offset(-(3 * 3600 + 1800)), "UTC-3:30");
-        let label = UserTimezone::City(Tz::Asia__Ho_Chi_Minh).to_string();
+        let label = UserTimezone::City("Asia/Ho_Chi_Minh").to_string();
         assert_eq!(label, "(UTC+7) Ho Chi Minh");
     }
 
@@ -534,7 +586,7 @@ mod tests {
             timezone,
             ..Default::default()
         };
-        let json = serde_json::to_value(state(UserTimezone::City(Tz::Europe__London))).unwrap();
+        let json = serde_json::to_value(state(UserTimezone::City("Europe/London"))).unwrap();
         assert_eq!(json["timezone"], "UTC");
         assert_eq!(json["timezone_city"], "Europe/London");
 
