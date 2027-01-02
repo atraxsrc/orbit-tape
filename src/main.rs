@@ -4,6 +4,7 @@ pub const APP_ID: &str = "io.github.atraxsrc.OrbitTape";
 
 mod alert_channels;
 mod alert_engine;
+mod alert_window;
 mod alerts;
 mod audio;
 mod blur;
@@ -175,6 +176,8 @@ struct OrbitTape {
     alert_engine_owner: Arc<std::sync::atomic::AtomicBool>,
     ntfy_reports: alert_channels::Reports,
     last_alert_poll: std::time::Instant,
+    /// The alert opened from the alert list, in its own window.
+    alert_window: Option<alert_window::AlertWindow>,
     /// Saved daily reports, re-read every few seconds.
     reports: reports::Library,
     last_reports_scan: std::time::Instant,
@@ -217,6 +220,7 @@ enum Message {
     /// Periodic check for COSMIC theme changes.
     PollCosmicTheme,
     AlertHistory(modal::alert_history::Message),
+    AlertWindow(alert_window::Message),
     Reports(modal::reports::Message),
     TrackRecord(modal::track_record::Message),
     /// Indicator source files changed on disk (debounced).
@@ -283,6 +287,7 @@ impl OrbitTape {
             )
             .with_accent_overrides(saved_state.accent_colors),
             notifications: Notifications::new(),
+            alert_window: None,
             alert_center: alerts::AlertCenter::new(&alert_history, exchange::UnixMs::now()),
             alert_history,
             alert_history_stamp: data::config::shared_file::modified(
@@ -694,6 +699,7 @@ impl OrbitTape {
             }
             Message::IndicatorsReloaded(result) => self.indicators_reloaded(result),
             Message::AlertHistory(message) => return self.update_alert_history(message),
+            Message::AlertWindow(message) => return self.update_alert_window(message),
             Message::Reports(message) => return self.update_reports(message),
             Message::TrackRecord(message) => return self.update_track_record(message),
             Message::ThemeEditor(msg) => {
@@ -1260,30 +1266,155 @@ impl OrbitTape {
                 }
                 Task::none()
             }
-            modal::alert_history::Message::Focus(index) => {
-                let Some(alert) = self.alert_history.get(index).cloned() else {
+            modal::alert_history::Message::OpenFired(index) => {
+                let Some(alert) = self.alert_history.get(index) else {
                     return Task::none();
                 };
-                let main_window = self.main_window.id;
-                match self.active_dashboard_mut().focus_chart(
-                    main_window,
-                    alert.ticker,
-                    alert.basis,
-                ) {
-                    Some(window) => {
-                        self.sidebar.set_menu(None);
-                        iced::window::gain_focus(window)
-                    }
-                    None => {
-                        self.notifications.push(Toast::warn(format!(
-                            "No chart for {} is open in this layout",
-                            alert.symbol
-                        )));
-                        Task::none()
-                    }
-                }
+                let saved = modal::alert_history::saved_source(&self.alert_store, alert);
+                let shown = alert_window::Shown::fired(alert, saved);
+                self.open_alert(shown)
+            }
+            modal::alert_history::Message::Open(id) => {
+                let Some(alert) = self.alert_store.get(&id) else {
+                    return Task::none();
+                };
+                let shown = alert_window::Shown::saved(alert);
+                self.open_alert(shown)
+            }
+            modal::alert_history::Message::Copy(id) => {
+                let copied = self
+                    .alert_store
+                    .get(&id)
+                    .map(modal::alert_history::saved_text);
+                self.copy_alert(copied)
+            }
+            modal::alert_history::Message::CopyFired(index) => {
+                let copied = self.alert_history.get(index).map(|alert| {
+                    let saved = modal::alert_history::saved_source(&self.alert_store, alert);
+                    modal::alert_history::fired_text(alert, saved)
+                });
+                self.copy_alert(copied)
             }
         }
+    }
+
+    /// Shows an alert in the alert window: the open one, else a new one.
+    fn open_alert(&mut self, alert: alert_window::Shown) -> Task<Message> {
+        self.sidebar.set_menu(None);
+        if let Some(open) = &mut self.alert_window {
+            *open = alert_window::AlertWindow::new(open.id, alert);
+            return iced::window::gain_focus(open.id);
+        }
+        let (id, task) = window::open(window::Settings {
+            size: alert_window::SIZE,
+            position: self
+                .main_window
+                .position
+                .map(|point| window::Position::Specific(point + iced::Vector::new(40.0, 40.0)))
+                .unwrap_or_default(),
+            exit_on_close_request: false,
+            min_size: Some(alert_window::MIN_SIZE),
+            ..window::settings()
+        });
+        self.alert_window = Some(alert_window::AlertWindow::new(id, alert));
+        task.discard()
+    }
+
+    fn update_alert_window(&mut self, message: alert_window::Message) -> Task<Message> {
+        let Some(open) = &mut self.alert_window else {
+            return Task::none();
+        };
+        match message {
+            alert_window::Message::Text(action) => {
+                open.perform(action);
+                Task::none()
+            }
+            alert_window::Message::OpenChart => {
+                let (ticker, basis) = (open.alert.ticker, open.alert.basis);
+                self.open_alert_chart(ticker, basis)
+            }
+            alert_window::Message::Copy => {
+                let copied = open.alert.text.clone();
+                self.copy_alert(Some(copied))
+            }
+            alert_window::Message::OpenInEditor => {
+                let opened = open
+                    .alert
+                    .write_to(&alert_window::text_dir())
+                    .map_err(|error| error.to_string())
+                    .and_then(|path| {
+                        data::open_url(&path.to_string_lossy()).map_err(|error| error.to_string())
+                    });
+                if let Err(error) = opened {
+                    self.notifications
+                        .push(Toast::error(format!("Could not open the alert: {error}")));
+                }
+                Task::none()
+            }
+            alert_window::Message::Delete(id) => {
+                let window = open.id;
+                self.alert_window = None;
+                self.window_scale_factors.remove(window);
+                self.edit_saved_alert(|store| {
+                    store.remove(&id);
+                    Ok(())
+                });
+                window::close(window)
+            }
+        }
+    }
+
+    fn copy_alert(&mut self, copied: Option<String>) -> Task<Message> {
+        let Some(copied) = copied else {
+            return Task::none();
+        };
+        self.notifications
+            .push(Toast::info("Alert copied".to_owned()));
+        iced::clipboard::write(copied)
+    }
+
+    /// Focuses a chart that shows an alert's market. Without one, loads the
+    /// market into a candle chart and the panes linked to it.
+    fn open_alert_chart(
+        &mut self,
+        ticker: exchange::Ticker,
+        basis: data::chart::Basis,
+    ) -> Task<Message> {
+        if self.layout_manager.active_layout_id().is_none() {
+            return Task::none();
+        }
+        let main_window = self.main_window.id;
+        if let Some(window) = self
+            .active_dashboard_mut()
+            .focus_chart(main_window, ticker, basis)
+        {
+            self.sidebar.set_menu(None);
+            return iced::window::gain_focus(window);
+        }
+        let Some(ticker_info) = self.sidebar.tickers_info().get(&ticker).copied().flatten() else {
+            self.notifications.push(Toast::warn(format!(
+                "{} is not in the ticker list, so its chart can't be opened",
+                ticker.display_symbol_and_type().0
+            )));
+            return Task::none();
+        };
+        let Some(window) = self.active_dashboard_mut().focus_any_chart(main_window) else {
+            self.notifications.push(Toast::warn(
+                "Add a candlestick chart to this layout first".to_owned(),
+            ));
+            return Task::none();
+        };
+        self.sidebar.set_menu(None);
+        let data_sources = Arc::clone(&self.data_sources);
+        let task = self.active_dashboard_mut().switch_tickers_in_group(
+            &data_sources,
+            main_window,
+            ticker_info,
+        );
+        Task::batch([
+            self.map_dashboard_task(task, None),
+            iced::window::gain_focus(window),
+        ])
     }
 
     fn save_now(&self) -> Task<Message> {
@@ -1344,6 +1475,8 @@ impl OrbitTape {
             } else {
                 base.into()
             }
+        } else if let Some(alert) = self.alert_window.as_ref().filter(|open| open.id == id) {
+            alert.view().map(Message::AlertWindow)
         } else {
             container(
                 dashboard
@@ -1395,7 +1528,10 @@ impl OrbitTape {
         }
     }
 
-    fn title(&self, _window: window::Id) -> String {
+    fn title(&self, window: window::Id) -> String {
+        if let Some(alert) = self.alert_window.as_ref().filter(|open| open.id == window) {
+            return alert.title();
+        }
         if let Some(id) = self.layout_manager.active_layout_id() {
             format!("OrbitTape [{}]", id.name)
         } else {
@@ -1600,6 +1736,7 @@ impl OrbitTape {
 
                 if window_id != main_window {
                     self.window_scale_factors.remove(window_id);
+                    self.alert_window.take_if(|open| open.id == window_id);
                     self.active_dashboard_mut().popout.remove(&window_id);
                     return window::close(window_id);
                 }

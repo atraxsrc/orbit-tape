@@ -85,7 +85,11 @@ work; see [Credits](#credits).
   [MCP server](#mcp-server-for-ai-assistants).
 - **Alert history:** the bell in the sidebar lists the last 500 fired alerts
   (time, symbol, condition, price) with an unread count, kept across
-  restarts in `alert-history.json`. Click an entry to focus its chart.
+  restarts in `alert-history.json`. Click an entry, or "Open" on a saved
+  alert, to read it in its own window: select and copy the text, open its chart
+  (one already in the layout, or else a candle chart and the panes linked to
+  it switch to that market), or open a copy in your text editor. Both lists
+  also have "Copy".
 - **Trade sound effects** driven by the live trade stream.
 - **Multi-window:** pop panes out into their own windows.
 - **Pane linking:** panes in the same link group switch ticker together.
