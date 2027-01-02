@@ -1,3 +1,17 @@
+orbit-tape (0.13.24-1) unstable; urgency=medium
+
+  * Settings: the time zone can be one of about 100 cities, daylight saving
+    included, besides UTC and local time.
+  * Alerts for a trade start with LONG or SHORT, bias alerts with BIAS FLIP,
+    followed by the entry, stop and targets.
+  * The daily report's alerts fire once and delete themselves after 48 hours
+    or when price reaches the stop. Your own alerts stay until you delete
+    them. What fired stays in the alert history.
+  * MCP: create_alert takes side, stop and expires_hours, update_alert takes
+    expires_hours.
+
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Sat, 02 Jan 2027 12:32:52 +1100
+
 orbit-tape (0.13.23-1) unstable; urgency=medium
 
   * Starting before the network is up no longer leaves the charts and the

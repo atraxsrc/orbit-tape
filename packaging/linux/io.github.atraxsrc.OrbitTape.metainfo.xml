@@ -57,6 +57,13 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.13.24" date="2027-01-02">
+      <description>
+        <p>Charts can show the time of about 100 cities. Trade alerts start
+        with LONG or SHORT, and the daily report's alerts delete themselves
+        after 48 hours or at the trade's stop.</p>
+      </description>
+    </release>
     <release version="0.13.23" date="2027-01-02">
       <description>
         <p>Charts and watchlist recover by themselves when the app starts
