@@ -1,3 +1,14 @@
+orbit-tape (0.13.26-1) unstable; urgency=medium
+
+  * Alerts open in their own window, like the daily report: "Open" on a saved
+    alert, or a click on a fired one. The text can be selected and copied, and
+    a copy of it opened in the text editor.
+  * "Open chart" in that window shows the alert's market: on a chart already
+    in the layout, or else a candle chart and the panes linked to it switch.
+  * The alert list has a Copy button for every alert.
+
+ -- atraxsrc <92285717+atraxsrc@users.noreply.github.com>  Sat, 02 Jan 2027 15:03:45 +1100
+
 orbit-tape (0.13.25-1) unstable; urgency=medium
 
   * Alert history: Clear empties the list but no longer forgets what was
