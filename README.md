@@ -43,6 +43,9 @@ work; see [Credits](#credits).
       heatmap, with adjustable price grouping and timeframes.
     - **Candlestick:** footprints, volume and TPO profiles, big trades, custom
       tick-based intervals and scriptable indicators. See [Studies](#studies).
+- **Time zones:** charts show UTC, your computer's time or one of about 100
+  cities, daylight saving included (Settings → Time zone). Only the labels
+  change: daily candles still open at 00:00 UTC.
 - **Scriptable indicators** in a Pine-like language, with higher-timeframe data,
   Pine-style drawing and an indicator CLI. See [Custom indicators](#custom-indicators).
 - **Indicator alerts:** boolean plots marked `alert = true` send a desktop
