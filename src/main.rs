@@ -1068,6 +1068,7 @@ impl OrbitTape {
             for edit in edits {
                 match edit {
                     StoreEdit::Add(alert) => {
+                        let alert = *alert;
                         if let Err(error) = store.add(alert.clone()) {
                             // Over the limit: keep it, paused.
                             errors.push(error);

@@ -13,12 +13,17 @@ use super::shared_file;
 use crate::chart::Basis;
 use exchange::{Ticker, Timeframe};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 pub const ALERTS_PATH: &str = "alerts.json";
 /// Held by the program that evaluates the alerts.
 pub const ENGINE_LOCK_PATH: &str = "alert-engine";
+/// Daily report alerts are deleted this long after they were made: by then
+/// their levels are old.
+pub const REPORT_ALERT_HOURS: u64 = 48;
+pub const HOUR_MS: u64 = 3_600_000;
+
 /// At most this many alerts can be enabled at once.
 pub const MAX_ACTIVE: usize = 50;
 /// Price alerts closer than this (in % of the level) count as the same one.
@@ -125,6 +130,17 @@ pub struct StoredAlert {
     pub channel: Channel,
     pub enabled: bool,
     pub created_by: Creator,
+    /// The trade or bias it is about; leads the notification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<AlertSide>,
+    /// The trade's stop: once price reaches it the setup is over and the
+    /// alert is deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<f64>,
+    /// Deleted at this time, fired or not, Unix milliseconds. `None` = stays
+    /// until the user deletes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
     /// Unix milliseconds.
     pub created_at: u64,
     /// When it last fired, Unix milliseconds.
@@ -160,6 +176,65 @@ pub enum PriceCross {
     Below,
     /// Either direction, as the chart's alert lines always worked.
     Cross,
+}
+
+/// What an alert means for the user: a trade's direction, or the way a bias
+/// would flip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertSide {
+    Long,
+    Short,
+    Bullish,
+    Bearish,
+}
+
+impl AlertSide {
+    /// Whether a price range reaches `stop`. A bias flip has no stop.
+    fn stopped(self, stop: f64, low: f64, high: f64) -> bool {
+        match self {
+            Self::Long => low <= stop,
+            Self::Short => high >= stop,
+            Self::Bullish | Self::Bearish => false,
+        }
+    }
+}
+
+impl std::fmt::Display for AlertSide {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Long => "LONG",
+            Self::Short => "SHORT",
+            Self::Bullish => "BIAS FLIP bullish",
+            Self::Bearish => "BIAS FLIP bearish",
+        })
+    }
+}
+
+/// The side and stop in the text the daily report gives its alerts, `None`
+/// for any other text. Alerts from before these had their own fields carry
+/// them only there.
+pub fn report_side(message: &str) -> Option<(AlertSide, Option<f64>)> {
+    for (words, side) in [
+        ("flips the bias to bullish", AlertSide::Bullish),
+        ("flips the bias to bearish", AlertSide::Bearish),
+    ] {
+        if message.contains(words) {
+            return Some((side, None));
+        }
+    }
+    let side = if message.contains(" long WATCH at ") {
+        AlertSide::Long
+    } else if message.contains(" short WATCH at ") {
+        AlertSide::Short
+    } else {
+        return None;
+    };
+    let stop = message
+        .split_once(", stop ")
+        .and_then(|(_, rest)| rest.split([',', ' ']).next())
+        .and_then(|price| price.trim_end_matches('.').parse().ok());
+    Some((side, stop))
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,6 +407,29 @@ impl AlertStore {
         let index = self.alerts.iter().position(|alert| alert.id == id)?;
         Some(self.alerts.remove(index))
     }
+
+    /// Whether [`Self::clean_up`] would change anything.
+    pub fn needs_clean_up(&self, now: u64, stopped: &BTreeSet<String>) -> bool {
+        self.alerts.iter().any(|alert| {
+            alert.is_expired(now) || stopped.contains(&alert.id) || alert.is_old_report_alert()
+        })
+    }
+
+    /// Deletes the alerts that are over: past their time, or in `stopped`
+    /// (IDs whose stop was reached). Daily report alerts from before alerts
+    /// had a time limit get the one new ones have. Returns what it deleted.
+    pub fn clean_up(&mut self, now: u64, stopped: &BTreeSet<String>) -> Vec<StoredAlert> {
+        for alert in &mut self.alerts {
+            if alert.is_old_report_alert() {
+                alert.adopt_report_rules();
+            }
+        }
+        self.alerts
+            .extract_if(.., |alert| {
+                alert.is_expired(now) || stopped.contains(&alert.id)
+            })
+            .collect()
+    }
 }
 
 fn too_many() -> String {
@@ -351,6 +449,54 @@ impl StoredAlert {
     /// A `once` alert that fired and turned itself off.
     pub fn is_done(&self) -> bool {
         self.frequency == Frequency::Once && !self.enabled && self.fired_at.is_some()
+    }
+
+    pub fn is_expired(&self, now: u64) -> bool {
+        self.expires_at.is_some_and(|time| time <= now)
+    }
+
+    /// Whether prices from `low` to `high` reach the trade's stop.
+    pub fn is_stopped(&self, low: f64, high: f64) -> bool {
+        self.side
+            .zip(self.stop)
+            .is_some_and(|(side, stop)| side.stopped(stop, low, high))
+    }
+
+    fn is_old_report_alert(&self) -> bool {
+        self.created_by == Creator::Claude
+            && self.side.is_none()
+            && self.expires_at.is_none()
+            && report_side(&self.message).is_some()
+    }
+
+    /// What `create_alert` gives a daily report alert: its side and stop,
+    /// one firing, and [`REPORT_ALERT_HOURS`].
+    fn adopt_report_rules(&mut self) {
+        let Some((side, stop)) = report_side(&self.message) else {
+            return;
+        };
+        self.side = Some(side);
+        self.stop = stop;
+        self.expires_at = Some(self.created_at + REPORT_ALERT_HOURS * HOUR_MS);
+        self.frequency = Frequency::Once;
+        if self.fired_at.is_some() {
+            self.enabled = false;
+        }
+    }
+
+    /// What the notification starts with: `LONG BNB`, or the symbol for an
+    /// alert without a side.
+    pub fn headline(&self) -> String {
+        let symbol = self.symbol();
+        let Some(side) = self.side else {
+            return symbol;
+        };
+        let pair = symbol.split('-').next().unwrap_or(&symbol);
+        let coin = pair
+            .strip_suffix("USDT")
+            .filter(|coin| !coin.is_empty())
+            .unwrap_or(pair);
+        format!("{side} {coin}")
     }
 
     /// The display symbol, e.g. `BTCUSDT` or `BTC-USDT-SWAP`.
@@ -460,6 +606,9 @@ mod tests {
             channel: Channel::Desktop,
             enabled: true,
             created_by: Creator::Claude,
+            side: None,
+            stop: None,
+            expires_at: None,
             created_at: 1,
             fired_at: None,
             error: None,
@@ -607,6 +756,101 @@ mod tests {
         let json = serde_json::to_value(&spot).unwrap();
         assert_eq!(json["ticker"], "OKXSpot:BTC-USDT");
         assert_eq!(serde_json::from_value::<StoredAlert>(json).unwrap(), spot);
+    }
+
+    const LONG: &str = "BNB long WATCH at the bull order block 455.4-462.23 (support). Entry 462.23, stop 449.54, T1 478.72 (1.3R), T2 574.2 (8.8R). Only enter after a 1H MSS.";
+
+    #[test]
+    fn the_reports_texts_give_side_and_stop() {
+        assert_eq!(report_side(LONG), Some((AlertSide::Long, Some(449.54))));
+        let short = "DOT short WATCH at the broken HTF level 0.5183 (resistance). Entry 0.5183, stop 0.5295. Only enter after a 1H MSS.";
+        assert_eq!(report_side(short), Some((AlertSide::Short, Some(0.5295))));
+        let flip = "ETH: a 12H close below 1520.7 flips the bias to bearish - wait for the 12H close, then the pullback.";
+        assert_eq!(report_side(flip), Some((AlertSide::Bearish, None)));
+        assert_eq!(report_side("take profit, stop 5"), None);
+        assert_eq!(report_side(""), None);
+    }
+
+    #[test]
+    fn clean_up_deletes_what_is_over_and_nothing_else() {
+        let created = 1_000_000;
+        let limit = created + REPORT_ALERT_HOURS * HOUR_MS;
+        let none = BTreeSet::new();
+        let mut store = AlertStore::default();
+        // From before the limit existed, and fired already.
+        store
+            .add(StoredAlert {
+                message: LONG.to_owned(),
+                frequency: Frequency::EveryBar,
+                fired_at: Some(created + 5),
+                created_at: created,
+                ..price_alert("old-report")
+            })
+            .unwrap();
+        // Asked for by the user through Claude, and one made in the app.
+        store
+            .add(StoredAlert {
+                created_at: created,
+                ..price_alert("asked-for")
+            })
+            .unwrap();
+        store
+            .add(StoredAlert {
+                message: LONG.to_owned(),
+                created_by: Creator::App,
+                ..price_alert("own")
+            })
+            .unwrap();
+        store
+            .add(StoredAlert {
+                side: Some(AlertSide::Short),
+                stop: Some(63_000.0),
+                ..price_alert("stopped")
+            })
+            .unwrap();
+
+        assert!(store.needs_clean_up(created, &none));
+        assert!(store.clean_up(created, &none).is_empty());
+        let adopted = store.get("old-report").unwrap();
+        assert!(adopted.is_done());
+        assert_eq!(adopted.side, Some(AlertSide::Long));
+        assert_eq!(adopted.stop, Some(449.54));
+        assert_eq!(adopted.expires_at, Some(limit));
+        assert!(!store.needs_clean_up(limit - 1, &none));
+
+        let ids = |alerts: Vec<StoredAlert>| alerts.into_iter().map(|a| a.id).collect::<Vec<_>>();
+        let stopped = BTreeSet::from(["stopped".to_owned()]);
+        assert!(store.needs_clean_up(created, &stopped));
+        assert_eq!(ids(store.clean_up(created, &stopped)), ["stopped"]);
+        assert!(store.needs_clean_up(limit, &none));
+        assert_eq!(ids(store.clean_up(limit, &none)), ["old-report"]);
+        assert!(store.clean_up(u64::MAX, &none).is_empty());
+        assert_eq!(ids(store.alerts), ["asked-for", "own"]);
+    }
+
+    #[test]
+    fn a_stop_is_reached_from_its_own_side() {
+        let with = |side| StoredAlert {
+            side: Some(side),
+            stop: Some(100.0),
+            ..price_alert("a")
+        };
+        assert!(with(AlertSide::Long).is_stopped(100.0, 105.0));
+        assert!(!with(AlertSide::Long).is_stopped(100.1, 105.0));
+        assert!(with(AlertSide::Short).is_stopped(95.0, 100.0));
+        assert!(!with(AlertSide::Short).is_stopped(95.0, 99.9));
+        assert!(!price_alert("a").is_stopped(0.0, f64::MAX));
+    }
+
+    #[test]
+    fn the_headline_starts_with_the_side() {
+        let mut alert = price_alert("a");
+        assert_eq!(alert.headline(), "BTC-USDT-SWAP");
+        alert.side = Some(AlertSide::Long);
+        assert_eq!(alert.headline(), "LONG BTC");
+        alert.side = Some(AlertSide::Bearish);
+        alert.ticker = Ticker::new("ETHUSDT", Exchange::BinanceLinear);
+        assert_eq!(alert.headline(), "BIAS FLIP bearish ETH");
     }
 
     #[test]

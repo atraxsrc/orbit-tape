@@ -131,6 +131,8 @@ pub struct Core {
     series: HashMap<(Ticker, Timeframe), Series>,
     /// Error text changes to save, by alert ID (`None` clears).
     errors: BTreeMap<String, Option<String>>,
+    /// Alerts whose trade's stop was reached, to be deleted.
+    stopped: BTreeSet<String>,
     /// The alerts were loaded once (series seen later are new alerts).
     loaded: bool,
 }
@@ -146,6 +148,7 @@ impl Core {
             prices: HashMap::new(),
             series: HashMap::new(),
             errors: BTreeMap::new(),
+            stopped: BTreeSet::new(),
             loaded: false,
         }
     }
@@ -216,7 +219,12 @@ impl Core {
     /// wait for each.
     pub fn unresolved(&self) -> BTreeMap<Ticker, Vec<String>> {
         let mut wanted: BTreeMap<Ticker, Vec<String>> = BTreeMap::new();
-        for alert in self.store.alerts.iter().filter(|alert| alert.enabled) {
+        for alert in self
+            .store
+            .alerts
+            .iter()
+            .filter(|alert| alert.enabled || needs_prices(alert))
+        {
             if !self.infos.contains_key(&alert.ticker) {
                 wanted
                     .entry(alert.ticker)
@@ -227,14 +235,14 @@ impl Core {
         wanted
     }
 
-    /// Instruments with enabled price alerts, by exchange.
+    /// Instruments with alerts that need live prices, by exchange.
     pub fn price_streams(&self) -> BTreeMap<Exchange, Vec<TickerInfo>> {
         let mut streams: BTreeMap<Exchange, Vec<TickerInfo>> = BTreeMap::new();
         let tickers: BTreeSet<Ticker> = self
             .store
             .alerts
             .iter()
-            .filter(|alert| alert.enabled && matches!(alert.kind, AlertKind::Price { .. }))
+            .filter(|alert| needs_prices(alert))
             .map(|alert| alert.ticker)
             .collect();
         for ticker in tickers {
@@ -264,6 +272,7 @@ impl Core {
     pub fn on_trades(&mut self, ticker: Ticker, trades: &[(u64, f64)], now: u64) -> Vec<Firing> {
         let mut firings = Vec::new();
         for &(time, price) in trades {
+            self.note_stops(ticker, price, price);
             let previous = self.last_trade.insert(ticker, (time, price));
             let Some((_, previous)) = previous else {
                 continue;
@@ -297,6 +306,7 @@ impl Core {
                 kline.close.to_f64(),
             );
             let time = kline.time.as_u64();
+            self.note_stops(ticker, low, high);
             firings.extend(self.step_prices(
                 ticker,
                 |rule, state, timeframe| {
@@ -318,6 +328,18 @@ impl Core {
             self.last_trade.insert(ticker, (time, close));
         }
         firings
+    }
+
+    /// Remembers the alerts on `ticker` whose stop these prices reach.
+    fn note_stops(&mut self, ticker: Ticker, low: f64, high: f64) {
+        for alert in &self.store.alerts {
+            if alert.ticker == ticker
+                && alert.is_stopped(low, high)
+                && !self.stopped.contains(&alert.id)
+            {
+                self.stopped.insert(alert.id.clone());
+            }
+        }
     }
 
     /// Runs `step` for every enabled price alert on `ticker`.
@@ -620,6 +642,12 @@ struct Signal {
     close: Price,
 }
 
+/// A price alert waits for its level. One with a stop is followed after it
+/// fired too: that is when price usually gets there.
+fn needs_prices(alert: &StoredAlert) -> bool {
+    alert.stop.is_some() || (alert.enabled && matches!(alert.kind, AlertKind::Price { .. }))
+}
+
 fn is_true(output: &FrameOutput, plot_id: &str) -> bool {
     output
         .plots
@@ -646,13 +674,22 @@ fn local_hm(time_ms: u64) -> String {
         .unwrap_or_default()
 }
 
-fn with_message(mut body: String, alert: &StoredAlert) -> String {
-    let message = alert.message.trim();
-    if !message.is_empty() {
-        body.push('\n');
-        body.push_str(message);
+/// `details` with the alert's own text: above them when it is about a trade
+/// or a bias, since that is what the user acts on.
+fn with_message(details: String, alert: &StoredAlert) -> String {
+    match (alert.message.trim(), alert.side) {
+        ("", _) => details,
+        (message, Some(_)) => format!("{message}\n{details}"),
+        (message, None) => format!("{details}\n{message}"),
     }
-    body
+}
+
+/// The condition as the history lists it, with the alert's side first.
+fn with_side(condition: &str, alert: &StoredAlert) -> String {
+    match alert.side {
+        Some(side) => format!("{side}: {condition}"),
+        None => condition.to_owned(),
+    }
 }
 
 fn price_text(price: f64, ticker_info: Option<TickerInfo>) -> String {
@@ -690,17 +727,17 @@ fn price_firing(
             fired_at: now,
             ticker: alert.ticker,
             basis: Basis::Time(alert.timeframe),
-            symbol: symbol.clone(),
+            symbol,
             exchange: exchange.clone(),
             source: "Price alert".to_owned(),
-            condition: title.clone(),
+            condition: with_side(&title, alert),
             price: price.clone(),
             bar_time: Some(bar_time),
             condition_key: Some(alert.condition_key()),
             missed: false,
         },
         outgoing: Outgoing {
-            summary: format!("{symbol}: {title}"),
+            summary: format!("{}: {title}", alert.headline()),
             body: with_message(format!("Price alert\nLast {price}\n{exchange}"), alert),
         },
     }
@@ -716,7 +753,12 @@ fn indicator_firing(
     let symbol = alert.symbol();
     let exchange = exchange_name(&alert.ticker);
     let close = signal.close.to_string(ticker_info.min_ticksize);
-    let mut summary = format!("{symbol} {}: {}", alert.timeframe, signal.plot_title);
+    let mut summary = format!(
+        "{} {}: {}",
+        alert.headline(),
+        alert.timeframe,
+        signal.plot_title
+    );
     // A higher-timeframe condition is final when its bar opens.
     let bar = if signal.known_at == signal.bar_time {
         format!("candle closed {}", local_hm(signal.known_at))
@@ -811,6 +853,36 @@ pub fn deliver(paths: &Paths, core: &mut Core, firings: Vec<Firing>) -> Vec<Firi
     claimed
 }
 
+/// Deletes the alerts that are over (see [`AlertStore::clean_up`]), from the
+/// file and from `core`. What they fired stays in the history.
+fn clean_up(paths: &Paths, core: &mut Core, now: u64) {
+    if !core.store.needs_clean_up(now, &core.stopped) {
+        // Stops of alerts that were deleted elsewhere in the meantime.
+        core.stopped.clear();
+        return;
+    }
+    let stopped = std::mem::take(&mut core.stopped);
+    let cleaned = AlertStore::update_in(&paths.store, |store| {
+        let deleted = store.clean_up(now, &stopped);
+        (store.clone(), deleted)
+    });
+    let (store, deleted) = cleaned.unwrap_or_else(|error| {
+        log::warn!("could not save the alerts: {error}");
+        let mut store = core.store.clone();
+        let deleted = store.clean_up(now, &stopped);
+        (store, deleted)
+    });
+    for alert in deleted {
+        let why = if stopped.contains(&alert.id) {
+            "its stop was reached"
+        } else {
+            "its time is up"
+        };
+        log::info!("alert {} deleted, {why}: {}", alert.id, alert.summary());
+    }
+    core.set_store(store);
+}
+
 /// Runs the engine until the process ends. Call it while holding the engine
 /// lock.
 pub async fn run(paths: Paths, market: Arc<dyn MarketData>) {
@@ -852,6 +924,7 @@ pub async fn run(paths: Paths, market: Arc<dyn MarketData>) {
                         Err(error) => log::warn!("alert engine: {error}"),
                     }
                 }
+                clean_up(&paths, &mut core, now);
 
                 for (ticker, ids) in core.unresolved() {
                     if resolve_failed.get(&ticker).is_some_and(|at| now < at + RESOLVE_RETRY_MS) {
@@ -959,6 +1032,8 @@ pub async fn run(paths: Paths, market: Arc<dyn MarketData>) {
                     _ => Vec::new(),
                 };
                 deliver(&paths, &mut core, firings);
+                // After the delivery, so a cross just before the stop is told.
+                clean_up(&paths, &mut core, now_ms());
             }
         }
     }

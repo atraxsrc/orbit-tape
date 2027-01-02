@@ -47,6 +47,7 @@ pub struct State {
     /// empty slot keeps the COSMIC palette's or the generated color.
     pub accent_colors: [Option<String>; super::theme::ACCENT_COUNT],
     pub main_window: Option<WindowSpec>,
+    #[serde(flatten)]
     pub timezone: UserTimezone,
     pub sidebar: Sidebar,
     pub scale_factor: ScaleFactor,
